@@ -53,7 +53,19 @@ export async function GET(request: Request) {
 
   const entry = registry[tenant];
   if (!entry) {
-    return NextResponse.json({ error: `unknown tenant: ${tenant}` }, { status: 404 });
+    // 普通用户登录后会被分流到 /api/chat-handoff?tenant=<username>；
+    // 若该用户还没分配聊天实例，给一个友好页面而不是 JSON 404
+    const html = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>暂无聊天实例</title>
+<style>body{font-family:system-ui,-apple-system,'PingFang SC','Microsoft YaHei',sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;background:#f1f5f9}
+.card{background:#fff;border-radius:16px;padding:40px 48px;box-shadow:0 10px 30px rgba(2,6,23,.08);text-align:center;max-width:420px}
+h1{font-size:18px;color:#0f172a;margin:0 0 8px}p{color:#64748b;font-size:14px;line-height:1.7;margin:0 0 20px}
+a{color:#2563eb;text-decoration:none;font-size:14px}</style></head>
+<body><div class="card"><h1>您还没有分配聊天实例</h1>
+<p>账号 <b>${tenant.replace(/[<>]/g, "")}</b> 尚未开通专属 AI 助手，请联系管理员开通后再试。</p>
+<a href="/login">返回登录</a></div></body></html>`;
+    return new NextResponse(html, { status: 404, headers: { "Content-Type": "text/html; charset=utf-8" } });
   }
 
   // 访问权：管理员任意；普通用户仅自己的租户（username === tid）

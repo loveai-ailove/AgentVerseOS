@@ -66,7 +66,11 @@ export async function POST(request: Request) {
       msg: "登录成功",
     });
 
-    return NextResponse.json({ message: "登录成功" });
+    return NextResponse.json({
+      message: "登录成功",
+      // 角色分流：前端据此决定跳转目标（管理员→/admin，普通用户→聊天 handoff）
+      user: { username: user.username, isAdmin: !!user.isAdmin },
+    });
   } catch (error) {
     if (!username) {
       await logLogin({ username: "unknown", ip: ip || undefined, userAgent: userAgent || undefined, status: LoginStatus.FAIL, msg: error instanceof Error ? error.message : "登录失败" });

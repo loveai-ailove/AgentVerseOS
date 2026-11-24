@@ -73,7 +73,13 @@ export function LoginForm({ canBootstrap }: { canBootstrap: boolean }) {
       }
 
       setCaptchaStatus("success");
-      router.push("/admin");
+
+      // 角色分流：管理员→管理台；普通用户→自己的聊天实例（handoff 302 到 /ui）
+      const target = data.user?.isAdmin
+        ? "/admin"
+        : "/api/chat-handoff?tenant=" + encodeURIComponent(data.user?.username || "");
+      // 用整页跳转，确保 handoff 的 302 与 cookie 在同一顶层导航里生效
+      window.location.assign(target);
       router.refresh();
     } catch (caughtError) {
       setError(caughtError instanceof Error ? caughtError.message : "登录失败");

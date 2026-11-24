@@ -29,7 +29,10 @@ export async function createSession(params: {
   cookieStore.set(SESSION_COOKIE_NAME, token, {
     httpOnly: true,
     sameSite: "lax",
-    secure: process.env.NODE_ENV === "production",
+    // 私有化部署默认走内网 HTTP（nginx 统一入口），Secure 属性会导致浏览器在
+    // http:// 下静默丢弃 cookie → 登录成功但进不了 /admin。将来若在 nginx 终结
+    // TLS，把 .env 里 COOKIE_SECURE=1 即可恢复。
+    secure: process.env.COOKIE_SECURE === "1",
     path: "/",
     maxAge: SESSION_MAX_AGE,
     expires: expiresAt,
