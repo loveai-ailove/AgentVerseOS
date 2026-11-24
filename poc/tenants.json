@@ -1,0 +1,12 @@
+{
+  "t1": {
+    "label": "测试租户 t1",
+    "gatewayPort": 18790,
+    "token": "7021f863666912b550cb503d15bb2ec1891b206339f6de98"
+  },
+  "u99a45759": {
+    "label": "用户 u99a45759",
+    "gatewayPort": 18800,
+    "token": "10381358b9004a2429fb037587135a05d70b962acad4aa2f"
+  }
+}
