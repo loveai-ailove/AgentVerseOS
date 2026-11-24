@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>正在进入…</title>
+<style>
+body{font-family:system-ui,-apple-system,'PingFang SC','Microsoft YaHei',sans-serif;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;background:#f1f5f9;color:#64748b;font-size:14px}
+.sp{width:22px;height:22px;border:3px solid #e2e8f0;border-top-color:#2563eb;border-radius:50%;animation:spin .8s linear infinite;margin-right:10px;vertical-align:-5px}
+@keyframes spin{to{transform:rotate(360deg)}}
+</style>
+</head>
+<body>
+<div id="msg"><span class="sp"></span>正在进入您的专属 AI 助手…</div>
+<script>
+(function () {
+  "use strict";
+  var params = new URLSearchParams(location.search);
+  var tenant = params.get("tenant") || "";
+  if (!/^[a-zA-Z0-9_-]{1,64}$/.test(tenant)) {
+    location.replace("/login");
+    return;
+  }
+  // 与官方 UI 的 gatewayOriginScope 保持一致：protocol//host + path（去尾部斜杠）
+  function scope(u) {
+    var m = /^([a-z][a-z0-9+.-]*:\/\/[^/]+)([^?]*)/.exec(u.trim());
+    if (!m) return u;
+    return m[1] + (m[2] || "").replace(/\/+$/, "");
+  }
+  var proto = location.protocol === "https:" ? "wss" : "ws";
+  var host = location.host;
+  var gatewayUrl = proto + "://" + host + "/oc/" + tenant + "/";
+  var pageUrl = proto + "://" + host + "/ui";
+  try {
+    // 1) 本页（/ui）当前选中的 gateway 指针 → 租户 gateway
+    localStorage.setItem(
+      "openclaw.control.currentGateway.v1:" + scope(pageUrl),
+      gatewayUrl
+    );
+    // 2) 该 gateway 的 settings 记录（必须存在，否则 UI 会回退到页面自身 origin）
+    var sKey = "openclaw.control.settings.v1:" + scope(gatewayUrl);
+    var rec = {};
+    try { rec = JSON.parse(localStorage.getItem(sKey) || "{}"); } catch (e) { rec = {}; }
+    rec.gatewayUrl = gatewayUrl;
+    localStorage.setItem(sKey, JSON.stringify(rec));
+  } catch (e) { /* localStorage 被禁用时降级：仍可进入，但可能弹确认框 */ }
+  location.replace("/ui/index.html");
+})();
+</script>
+</body>
+</html>

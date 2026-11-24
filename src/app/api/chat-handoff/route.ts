@@ -15,7 +15,9 @@ import {
  *   1. 校验 admin_session（getCurrentUser）
  *   2. 租户访问权：is_admin → 任意；否则 username === tid（自己的租户）
  *   3. 签发短命 HMAC ticket → cookie（httpOnly）
- *   4. 302 → /ui/index.html?gatewayUrl=ws://<本站>/oc/<tid>/
+ *   4. 302 → /ui-bootstrap.html?tenant=<tid>
+ *      引导页把 gateway 指针预写进 UI 的 localStorage 后跳 /ui/index.html，
+ *      避免官方 UI 弹 "Switch to other Gateway?" 确认框（URL 不带 gatewayUrl 参数）
  *
  * 浏览器随后经 nginx /oc/<tid>/（auth_request 验 ticket）→ 注入 x-forwarded-user
  * → 租户容器（trusted-proxy 模式，设备自动批准）。URL 中不再出现任何 token。
@@ -85,8 +87,9 @@ a{color:#2563eb;text-decoration:none;font-size:14px}</style></head>
   const proto = request.headers.get("x-forwarded-proto") ?? "http";
   const origin = `${proto}://${host}`;
 
-  const gwUrl = `ws://${host}/oc/${tenant}/`;
-  const target = `${origin}/ui/index.html?gatewayUrl=${encodeURIComponent(gwUrl)}`;
+  // 不再在 URL 里带 gatewayUrl 参数：参数与 UI 已存设置不一致时会触发
+  // "Switch to other Gateway?" 确认框。改由静态引导页预写 localStorage。
+  const target = `${origin}/ui-bootstrap.html?tenant=${encodeURIComponent(tenant)}`;
 
   const res = NextResponse.redirect(target, 302);
   res.cookies.set(TICKET_COOKIE_NAME, ticket, {
