@@ -28,4 +28,4 @@ next-env.d.ts
 
 # prisma generated
 /src/generated/prisma
-/ui/
+public/ui/
