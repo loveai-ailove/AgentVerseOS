@@ -1,12 +1,14 @@
 {
   "t1": {
-    "label": "测试租户 t1",
+    "label": "\u6d4b\u8bd5\u79df\u6237 t1",
     "gatewayPort": 18790,
-    "token": "7021f863666912b550cb503d15bb2ec1891b206339f6de98"
+    "token": "7021f863666912b550cb503d15bb2ec1891b206339f6de98",
+    "secret": "bf5070f34d1d476e733028fa6a343a0a"
   },
   "u99a45759": {
-    "label": "用户 u99a45759",
+    "label": "\u7528\u6237 u99a45759",
     "gatewayPort": 18800,
-    "token": "10381358b9004a2429fb037587135a05d70b962acad4aa2f"
+    "token": "10381358b9004a2429fb037587135a05d70b962acad4aa2f",
+    "secret": "9d73edf14e612bcfa0936cd5725032e1"
   }
 }
