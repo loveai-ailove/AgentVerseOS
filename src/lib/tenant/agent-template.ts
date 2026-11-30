@@ -31,6 +31,9 @@ import {
   waitForGateway,
 } from "./docker";
 import { loadTenantConfig, saveTenantConfig, type ConfigRestartMode } from "./ops";
+import { getToolPolicy } from "./tool-catalog";
+import type { AgentSettingsInput, McpServerInput } from "./agent-config";
+import { normalizeMcpServers } from "./agent-config";
 
 const log = (...a: unknown[]) => console.log("[agent-template]", ...a);
 
@@ -555,4 +558,277 @@ export async function rollbackTenant(tenantId: string): Promise<{ restored: stri
   } finally {
     inflight.delete(tenantId);
   }
+}
+
+// ---------- 「所有租户」模板模式（2026-11-30：功能表单直改模板的读写映射） ----------
+//
+// 语义：管理端功能表单选「所有租户」= 模板修改模式——
+//   GET  ?tenant=__all__ → 从模板读对应段（映射到表单原有数据形状）；
+//   POST tenant=__all__  → 写入模板对应管控路径，经 saveTemplate 校验后落库为新版本
+//                         （不碰任何容器；下发在「配置同步」页执行）。
+//   选具体租户 = 改个人配置（各 route 原有分支不变）。
+
+/** 租户选择器的「所有租户」值（服务端共享常量，与 TenantSelector.ALL_TENANTS 一致） */
+export const TEMPLATE_TENANT_ID = "__all__";
+
+/** 模板人设文件展示行（形状与 agent-config.getPersona 一致，但仅模板 3 文件） */
+export interface TemplatePersonaRow {
+  file: string;
+  label: string;
+  hint: string;
+  content: string | null;
+}
+
+const TEMPLATE_PERSONA_HINTS: Record<string, string> = {
+  "AGENTS.md": "对全部租户生效的工作区协作约定",
+  "IDENTITY.md": "智能体对外身份介绍",
+  "SOUL.md": "性格、语气、行为准则",
+};
+
+async function firstTenantId(): Promise<string | null> {
+  const t = await prisma.tenant.findFirst({ orderBy: { createdAt: "asc" }, select: { id: true } });
+  return t?.id ?? null;
+}
+
+/** 取第一个运行中的容器租户（extensions 等需容器 CLI 清单的模板模式数据源） */
+export async function pickRunningTenantId(): Promise<string | null> {
+  const tenants = await prisma.tenant.findMany({ orderBy: { createdAt: "asc" }, select: { id: true, label: true } });
+  for (const t of tenants) {
+    const full = await prisma.tenant.findUnique({ where: { id: t.id } });
+    if (full && (await containerState(resolveContainerName(full))) === "running") return t.id;
+  }
+  return null;
+}
+
+/**
+ * 写模板某一段的公共骨架：取当前模板（无则从第一个租户自动播种基线），
+ * 套用修改，经 saveTemplate 校验（不过不落库）后存为新版本。
+ */
+async function saveTemplateSection(
+  section: string,
+  note: string | null,
+  createdBy: string,
+  mutate: (files: TemplateFiles) => void,
+): Promise<TemplateRow> {
+  const cur = await getCurrentTemplate();
+  let files: TemplateFiles;
+  if (cur) {
+    files = JSON.parse(JSON.stringify(cur.files)) as TemplateFiles;
+  } else {
+    const seedId = await firstTenantId();
+    if (!seedId) throw new Error("模板尚未建立且没有可用租户，无法生成基线");
+    files = await extractTemplateFromTenant(seedId);
+  }
+  mutate(files);
+  return saveTemplate(files, note ?? `「${section}」表单保存`, createdBy);
+}
+
+// ---------- MCP（模板 mcp.servers） ----------
+
+export async function getTemplateMcpServers(): Promise<Record<string, McpServerInput>> {
+  const tpl = await getCurrentTemplate();
+  return normalizeMcpServers(getPath(tpl?.files.openclaw ?? {}, "mcp.servers"));
+}
+
+/** 整体替换模板 mcp.servers（清洗逻辑与 saveMcpServers 一致） */
+export async function saveTemplateMcpServers(
+  servers: Record<string, McpServerInput>,
+  note: string | null,
+  createdBy: string,
+): Promise<TemplateRow> {
+  return saveTemplateSection("MCP 管理", note, createdBy, (files) => {
+    const oc = (files.openclaw ??= {});
+    const clean: Record<string, McpServerInput> = {};
+    for (const [name, s] of Object.entries(servers)) {
+      const key = String(name).trim();
+      if (!key) continue;
+      clean[key] = { ...(s || {}) };
+    }
+    if (Object.keys(clean).length) setPath(oc, "mcp.servers", clean);
+    else deletePath(oc, "mcp.servers");
+  });
+}
+
+// ---------- 智能体设置 / 工具策略（模板 agents.* / tools.* + 人设） ----------
+
+/** 读模板映射为表单形状（identity/primaryModel/联网/工具策略 + 模板人设 3 文件） */
+export async function getTemplateAgentSettings(): Promise<{
+  settings: {
+    identity: { name: string; emoji: string; theme: string; avatar: string };
+    primaryModel: string;
+    webSearchEnabled: boolean | null;
+    webFetchEnabled: boolean | null;
+    toolPolicy: { profile: string | null; alsoAllow: string[]; deny: string[]; allow: string[] };
+  };
+  persona: TemplatePersonaRow[];
+}> {
+  const tpl = await getCurrentTemplate();
+  const oc = (tpl?.files.openclaw ?? {}) as Record<string, unknown>;
+  const id = (getPath(oc, "agents.entries.main.identity") ?? {}) as Record<string, unknown>;
+  const ws = getPath(oc, "tools.web.search.enabled");
+  const wf = getPath(oc, "tools.web.fetch.enabled");
+  return {
+    settings: {
+      identity: {
+        name: String(id.name ?? ""),
+        emoji: String(id.emoji ?? ""),
+        theme: String(id.theme ?? ""),
+        avatar: String(id.avatar ?? ""),
+      },
+      // 模板管控路径是 agents.defaults.model.primary（单租户表单写 entries.main，二者在
+      // openclaw 语义中 defaults 为全局默认；模板模式读写管控路径，同步后即生效）
+      primaryModel: String(getPath(oc, "agents.defaults.model.primary") ?? ""),
+      webSearchEnabled: typeof ws === "boolean" ? ws : null,
+      webFetchEnabled: typeof wf === "boolean" ? wf : null,
+      toolPolicy: getToolPolicy(oc),
+    },
+    persona: TEMPLATE_PERSONA_FILES.map((name) => ({
+      file: name,
+      label: PERSONA_LABELS[name] ?? name,
+      hint: TEMPLATE_PERSONA_HINTS[name] ?? "",
+      content: tpl?.files.personas?.[name] ?? "",
+    })),
+  };
+}
+
+/**
+ * 写模板智能体设置段（settings 映射管控路径；persona 只接受模板 3 文件）。
+ * 写侧清洗逻辑与 saveAgentSettings/saveToolPolicy 保持一致。
+ */
+export async function saveTemplateAgentSettings(
+  input: AgentSettingsInput,
+  persona: Record<string, string> | undefined,
+  note: string | null,
+  createdBy: string,
+): Promise<TemplateRow> {
+  return saveTemplateSection("智能体设置", note, createdBy, (files) => {
+    const oc = (files.openclaw ??= {});
+
+    if (input.identity) {
+      const cur = (getPath(oc, "agents.entries.main.identity") ?? {}) as Record<string, unknown>;
+      const next = { ...cur };
+      for (const k of ["name", "emoji", "theme", "avatar"] as const) {
+        const v = input.identity[k];
+        if (v === undefined) continue;
+        if (v) next[k] = v;
+        else delete next[k];
+      }
+      setPath(oc, "agents.entries.main.identity", next);
+    }
+
+    if (input.primaryModel !== undefined) {
+      if (input.primaryModel) setPath(oc, "agents.defaults.model.primary", input.primaryModel);
+      else deletePath(oc, "agents.defaults.model.primary");
+    }
+
+    if (input.webSearchEnabled !== undefined) {
+      if (input.webSearchEnabled === null) deletePath(oc, "tools.web.search.enabled");
+      else setPath(oc, "tools.web.search.enabled", input.webSearchEnabled);
+    }
+    if (input.webFetchEnabled !== undefined) {
+      if (input.webFetchEnabled === null) deletePath(oc, "tools.web.fetch.enabled");
+      else setPath(oc, "tools.web.fetch.enabled", input.webFetchEnabled);
+    }
+
+    if (input.toolPolicy) {
+      const p = input.toolPolicy;
+      const clean = (a?: string[]) => [...new Set((a || []).map((s) => String(s).trim()).filter(Boolean))];
+      const known = new Set(["minimal", "coding", "messaging", "full"]);
+      if (p.profile !== undefined) {
+        if (p.profile && !known.has(p.profile)) throw new Error(`未知工具预设 ${p.profile}`);
+        if (p.profile) {
+          setPath(oc, "tools.profile", p.profile);
+          deletePath(oc, "tools.allow"); // 预设模式：custom 白名单失效
+        } else if (p.allow && p.allow.length) {
+          deletePath(oc, "tools.profile");
+          setPath(oc, "tools.allow", clean(p.allow));
+        } else {
+          deletePath(oc, "tools.profile");
+          deletePath(oc, "tools.allow");
+        }
+      } else if (p.allow) {
+        if (p.allow.length) setPath(oc, "tools.allow", clean(p.allow));
+        else deletePath(oc, "tools.allow");
+      }
+      if (p.alsoAllow !== undefined) {
+        const a = clean(p.alsoAllow);
+        if (a.length) setPath(oc, "tools.alsoAllow", a);
+        else deletePath(oc, "tools.alsoAllow");
+      }
+      if (p.deny !== undefined) {
+        const d = clean(p.deny);
+        if (d.length) setPath(oc, "tools.deny", d);
+        else deletePath(oc, "tools.deny");
+      }
+    }
+
+    if (persona) {
+      const ps = (files.personas ??= {});
+      for (const [name, content] of Object.entries(persona)) {
+        if (!(TEMPLATE_PERSONA_FILES as readonly string[]).includes(name)) continue;
+        ps[name] = String(content ?? "");
+      }
+    }
+  });
+}
+
+// ---------- 容器配置（模板 openclaw 整树，仅管控字段） ----------
+
+export async function getTemplateConfig(): Promise<{ path: string; config: unknown }> {
+  const tpl = await getCurrentTemplate();
+  return { path: "出厂模板 AgentTemplate.files.openclaw（管控字段集）", config: tpl?.files.openclaw ?? {} };
+}
+
+/** 整体替换模板 openclaw 树（校验只允许管控顶层键，personas 段保留现状） */
+export async function saveTemplateConfig(
+  openclaw: Record<string, unknown>,
+  note: string | null,
+  createdBy: string,
+): Promise<TemplateRow> {
+  const cur = await getCurrentTemplate();
+  const files: TemplateFiles = { openclaw, personas: cur?.files.personas ?? {} };
+  return saveTemplate(files, note ?? "容器配置（模板）保存", createdBy);
+}
+
+// ---------- 插件/技能开关（模板 plugins.entries / skills.entries） ----------
+
+/** 读模板某 kind 的显式开关图（仅含模板中显式设置 enabled 的条目） */
+export async function getTemplateExtensionSwitches(kind: "plugins" | "skills"): Promise<Record<string, boolean>> {
+  const tpl = await getCurrentTemplate();
+  const entries = getPath(tpl?.files.openclaw ?? {}, kind === "plugins" ? "plugins.entries" : "skills.entries") as
+    | Record<string, unknown>
+    | undefined;
+  const out: Record<string, boolean> = {};
+  for (const [id, e] of Object.entries(entries ?? {})) {
+    if (e && typeof e === "object" && typeof (e as Record<string, unknown>).enabled === "boolean") {
+      out[id] = (e as Record<string, unknown>).enabled as boolean;
+    }
+  }
+  return out;
+}
+
+/** 整图写入模板某 kind 的开关（保留条目的额外 config 段；未入图的条目移除） */
+export async function saveTemplateExtensionSwitches(
+  kind: "plugins" | "skills",
+  map: Record<string, boolean>,
+  note: string | null,
+  createdBy: string,
+): Promise<TemplateRow> {
+  return saveTemplateSection(kind === "plugins" ? "插件开关" : "技能开关", note, createdBy, (files) => {
+    const oc = (files.openclaw ??= {});
+    const p = kind === "plugins" ? "plugins.entries" : "skills.entries";
+    const old = (getPath(oc, p) ?? {}) as Record<string, unknown>;
+    const entries: Record<string, unknown> = {};
+    for (const [id, enabled] of Object.entries(map)) {
+      const key = String(id).trim();
+      if (!key) continue;
+      const prev = old[key];
+      const e: Record<string, unknown> = {};
+      if (prev && typeof prev === "object" && (prev as Record<string, unknown>).config != null) e.config = (prev as Record<string, unknown>).config; // 保留插件额外配置段
+      e.enabled = enabled === true;
+      entries[key] = e;
+    }
+    if (Object.keys(entries).length) setPath(oc, p, entries);
+    else deletePath(oc, p);
+  });
 }

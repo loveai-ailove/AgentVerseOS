@@ -425,11 +425,10 @@ export interface McpServerInput {
   headers?: Record<string, string>;
 }
 
-export async function getMcpServers(tenantId: string): Promise<Record<string, McpServerInput>> {
-  const { config } = await loadTenantConfig(tenantId);
-  const servers = config?.mcp?.servers ?? {};
+/** 归一化 mcp.servers 原始对象 → McpServerInput（租户读与模板读共用） */
+export function normalizeMcpServers(servers: unknown): Record<string, McpServerInput> {
   const out: Record<string, McpServerInput> = {};
-  for (const [name, s0] of Object.entries(servers)) {
+  for (const [name, s0] of Object.entries((servers ?? {}) as Record<string, unknown>)) {
     if (!s0 || typeof s0 !== "object") continue;
     const s = s0 as Record<string, unknown>;
     out[name] = {
@@ -444,6 +443,11 @@ export async function getMcpServers(tenantId: string): Promise<Record<string, Mc
     };
   }
   return out;
+}
+
+export async function getMcpServers(tenantId: string): Promise<Record<string, McpServerInput>> {
+  const { config } = await loadTenantConfig(tenantId);
+  return normalizeMcpServers(config?.mcp?.servers);
 }
 
 /** 整体替换 mcp.servers（name → 定义） */

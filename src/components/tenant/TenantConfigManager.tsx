@@ -2,29 +2,13 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { adminFetch } from "@/lib/tenant/api-client";
-import { ALL_TENANTS, TenantSelector, templateTenant, type TenantOpt } from "./TenantSelector";
-
-/** 计算顶层变更段（深比较）：删除的键 = null；未变动的键不下发（保护各租户个性化字段） */
-function diffTopSegments(
-  before: Record<string, any>,
-  after: Record<string, any>,
-): Record<string, any> {
-  const patch: Record<string, any> = {};
-  const keys = new Set([...Object.keys(before), ...Object.keys(after)]);
-  for (const k of keys) {
-    const b = JSON.stringify(before[k]);
-    const a = JSON.stringify(after[k]);
-    if (b !== a) patch[k] = k in after ? after[k] : null;
-  }
-  return patch;
-}
+import { ALL_TENANTS, TenantSelector, type TenantOpt } from "./TenantSelector";
 
 export function TenantConfigManager() {
   const [tenants, setTenants] = useState<TenantOpt[]>([]);
-  // 2026-11-27：默认「所有租户」（保存 = 变更段深合并同步全部容器）
+  // 2026-11-30：「所有租户」= 模板修改模式（保存 = 整体写入出厂模板新版本）
   const [tenant, setTenant] = useState<string>(ALL_TENANTS);
   const [raw, setRaw] = useState("");
-  const [baseline, setBaseline] = useState<Record<string, any> | null>(null); // 加载时的原始配置（算变更段用）
   const [path, setPath] = useState("");
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -48,8 +32,8 @@ export function TenantConfigManager() {
   }, [loadTenants]);
 
   const isAll = tenant === ALL_TENANTS;
-  const tpl = templateTenant(tenants);
-  const effTenant = isAll ? tpl?.id ?? "" : tenant;
+  // 「所有租户」= 模板修改模式：读/写都走 __all__（API 侧映射模板管控字段集）
+  const effTenant = isAll ? ALL_TENANTS : tenant;
 
   const loadConfig = useCallback(async (id: string) => {
     if (!id) return;
@@ -63,11 +47,9 @@ export function TenantConfigManager() {
       );
       setPath(d.path);
       setRaw(JSON.stringify(d.config, null, 2));
-      setBaseline((d.config as Record<string, any>) ?? {});
     } catch (e) {
       setError((e as Error).message);
       setRaw("");
-      setBaseline(null);
     } finally {
       setLoading(false);
     }
@@ -111,20 +93,19 @@ export function TenantConfigManager() {
     setSaving(true);
     setMsg("");
     try {
-      let d: { status?: string; applied?: string[]; failed?: Array<{ id: string; error: string }> };
+      let d: { status?: string; applied?: string[]; failed?: Array<{ id: string; error: string }>; template?: { version: number } };
       if (isAll) {
-        // 「所有租户」：只下发变更的顶层段（深合并），不动各租户 token 等个性化字段
-        const patch = diffTopSegments(baseline ?? {}, config as Record<string, any>);
-        const n = Object.keys(patch).length;
-        if (!n) {
-          setMsg("没有检测到变更段（与加载时一致），未下发");
-          return;
-        }
-        if (!confirm(`将变更段（${Object.keys(patch).join("、")}）深合并同步到全部 ${tenants.length} 个容器？`)) return;
+        // 「所有租户」= 模板修改模式：整体替换模板管控字段集（仅管控顶层键，校验后新版本）
+        if (!confirm(`将当前内容（${Object.keys(config as Record<string, unknown>).length} 组顶层字段）整体保存为统一模板新版本？\n仅允许管控字段（非管控字段会被校验拒绝）；保存后到「配置同步」页下发。`)) return;
         d = await adminFetch("/api/admin/tenants/config", {
-          body: { tenantIds: tenants.map((t) => t.id), config: patch, restart: restart ? "always" : "never" },
+          body: { tenant: ALL_TENANTS, config },
         });
-        setMsg(`同步完成：成功 ${d.applied?.length ?? 0}，失败 ${(d.failed || []).length}${(d.failed || []).length ? `（${d.failed!.map((f) => f.id + ": " + f.error).join("；")}` : ""}`);
+        setMsg(
+          d.template
+            ? `已保存为统一模板 v${d.template.version}（未下发，请到「配置同步」页执行同步）`
+            : `已保存：${d.status}`,
+        );
+        return;
       } else {
         d = await adminFetch("/api/admin/tenants/config", {
           body: { tenant, config, restart },
@@ -157,8 +138,8 @@ export function TenantConfigManager() {
 
       {isAll && (
         <div className="rounded-xl border border-blue-100 bg-blue-50/60 px-4 py-2.5 text-xs text-blue-800">
-          「所有租户」模式：保存时只把变更的顶层段深合并到全部 {tenants.length} 个容器（未改动的段不动，各租户 token 等个性化字段不受影响）。
-          {tpl ? `当前展示 ${tpl.id} 的配置作为编辑底稿。` : "暂无租户。"}
+          「所有租户」= 模板修改模式：当前展示统一模板的管控字段集（agents/models/tools/plugins/skills/mcp/memory/ui），
+          保存整体替换模板新版本（仅管控字段，不碰容器），到「配置同步」页统一下发到全部 {tenants.length} 个租户。
         </div>
       )}
 
@@ -188,7 +169,7 @@ export function TenantConfigManager() {
                 onClick={save}
                 className="rounded-lg bg-blue-600 px-4 py-1.5 text-xs font-medium text-white hover:bg-blue-700 disabled:opacity-50"
               >
-                {saving ? "保存中…" : isAll ? "保存并同步所有租户" : "保存配置"}
+                {saving ? "保存中…" : isAll ? "保存为统一模板" : "保存配置"}
               </button>
             </div>
           </div>
@@ -206,7 +187,9 @@ export function TenantConfigManager() {
         </div>
       )}
       <p className="text-xs text-gray-400">
-        直接编辑租户容器内的 openclaw.json。保存会先备份为 .pre-edit-*，勾选“保存后重启”会重启容器使配置生效。
+        {isAll
+          ? "模板模式下仅允许管控字段（gateway 密钥/网段等个性化字段不在模板内，不会被同步覆盖）。"
+          : "直接编辑租户容器内的 openclaw.json。保存会先备份为 .pre-edit-*，勾选“保存后重启”会重启容器使配置生效。"}
       </p>
     </div>
   );

@@ -10,6 +10,12 @@ import {
   saveMcpServers,
   type McpServerInput,
 } from "@/lib/tenant/agent-config";
+import {
+  TEMPLATE_TENANT_ID,
+  getTemplateMcpServers,
+  saveTemplateMcpServers,
+} from "@/lib/tenant/agent-template";
+import { getCurrentUser } from "@/lib/auth/current-user";
 import { probeMcpServer, type McpProbeResult } from "@/lib/tenant/mcp-probe";
 
 function parseRestart(v: unknown): ConfigRestartMode {
@@ -21,7 +27,9 @@ function parseRestart(v: unknown): ConfigRestartMode {
 /**
  * MCP 统一管理
  * GET  ?tenant= → { servers: { [name]: { enabled, transport, command, args, env, url, headers } } }
- * POST { tenant, servers, restart } → { status }（整体替换 mcp.servers）
+ *      ?tenant=__all__ → 读模板 mcp.servers（「所有租户」= 模板修改模式）
+ * POST { tenant:"__all__", servers } → 写入模板为新版本（不碰容器，同步在「配置同步」页）
+ * POST { tenant, servers, restart } → { status }（整体替换 mcp.servers，单租户直改）
  * POST { tenantIds:[...], servers, restart } → { applied, failed }（批量）
  */
 export async function GET(request: Request) {
@@ -29,6 +37,9 @@ export async function GET(request: Request) {
     await requireApiPermission("tenant:mcp:list");
     const tenant = String(new URL(request.url).searchParams.get("tenant") || "").trim();
     if (!tenant) throw new Error("缺少 tenant 参数");
+    if (tenant === TEMPLATE_TENANT_ID) {
+      return NextResponse.json({ servers: await getTemplateMcpServers() });
+    }
     return NextResponse.json({ servers: await getMcpServers(tenant) });
   } catch (e) {
     return handleApiError(e, "加载 MCP 配置失败");
@@ -44,6 +55,7 @@ export async function POST(request: Request) {
       tenantIds?: string[];
       servers?: Record<string, McpServerInput>;
       restart?: ConfigRestartMode;
+      note?: string;
       action?: string;
       url?: string;
       transport?: "auto" | "sse" | "streamable-http";
@@ -67,6 +79,24 @@ export async function POST(request: Request) {
 
     if (!body.servers || typeof body.servers !== "object") throw new Error("缺少 servers");
     const restart = parseRestart(body.restart);
+
+    // 「所有租户」= 模板修改模式：整体替换模板 mcp.servers（校验后落库新版本）
+    if (String(body.tenant || "").trim() === TEMPLATE_TENANT_ID) {
+      const user = await getCurrentUser();
+      const row = await saveTemplateMcpServers(
+        body.servers,
+        typeof body.note === "string" && body.note.trim() ? body.note.trim().slice(0, 200) : null,
+        user?.username ?? "unknown",
+      );
+      await logOperation({
+        module: "租户管理",
+        operType: OperType.UPDATE,
+        description: `模板 v${row.version} MCP 保存（${Object.keys(body.servers).length} 个 server）`,
+        request,
+        costTime: Date.now() - t0,
+      });
+      return NextResponse.json({ status: "template", template: row });
+    }
 
     if (Array.isArray(body.tenantIds) && body.tenantIds.length) {
       const ids = body.tenantIds.map((s) => String(s).trim()).filter(Boolean);

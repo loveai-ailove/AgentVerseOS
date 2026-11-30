@@ -1,9 +1,15 @@
 import { NextResponse } from "next/server";
 import { handleApiError } from "@/lib/api";
 import { requireApiPermission } from "@/lib/auth/api-auth";
+import { getCurrentUser } from "@/lib/auth/current-user";
 import { logOperation } from "@/lib/logger";
 import { OperType } from "@/generated/prisma/client";
 import type { ConfigRestartMode } from "@/lib/tenant/ops";
+import {
+  TEMPLATE_TENANT_ID,
+  getTemplateAgentSettings,
+  saveTemplateAgentSettings,
+} from "@/lib/tenant/agent-template";
 import {
   bulkApply,
   getAgentSettings,
@@ -22,6 +28,8 @@ function parseRestart(v: unknown): ConfigRestartMode {
 /**
  * 智能体统一配置
  * GET  ?tenant=&withPersona=1 → { settings, persona? }
+ *      ?tenant=__all__ → 读模板映射（identity/主模型/联网/工具策略 + 模板人设 3 文件）
+ * POST { tenant:"__all__", settings?/persona? } → 写模板对应段（新版本，不碰容器）
  * POST { tenant, settings?, persona?, restart }
  *   - settings 存在 → 保存身份/模型/工具/联网（写 openclaw.json，按 restart 重启）
  *   - persona  存在 → 保存人设 md 文件（无需重启）
@@ -35,6 +43,10 @@ export async function GET(request: Request) {
     if (!tenant) throw new Error("缺少 tenant 参数");
     const withPersona =
       new URL(request.url).searchParams.get("withPersona") === "1";
+    if (tenant === TEMPLATE_TENANT_ID) {
+      const d = await getTemplateAgentSettings();
+      return NextResponse.json(withPersona ? d : { settings: d.settings });
+    }
     const settings = await getAgentSettings(tenant);
     if (withPersona) {
       return NextResponse.json({ settings, persona: await getPersona(tenant) });
@@ -56,7 +68,33 @@ export async function POST(request: Request) {
       settings?: AgentSettingsInput;
       persona?: Record<string, string>;
       restart?: ConfigRestartMode;
+      note?: string;
     };
+
+    // 「所有租户」= 模板修改模式：写模板对应段（校验后落库新版本，不碰容器）
+    if (String(body.tenant || "").trim() === TEMPLATE_TENANT_ID) {
+      if (!body.settings && !body.persona) throw new Error("缺少 settings 或 persona");
+      const user = await getCurrentUser();
+      const row = await saveTemplateAgentSettings(
+        body.settings ?? {},
+        body.persona,
+        typeof body.note === "string" && body.note.trim() ? body.note.trim().slice(0, 200) : null,
+        user?.username ?? "unknown",
+      );
+      await logOperation({
+        module: "租户管理",
+        operType: OperType.UPDATE,
+        description: `模板 v${row.version} 智能体设置保存（${[
+          body.settings ? "设置" : "",
+          body.persona ? "人设" : "",
+        ]
+          .filter(Boolean)
+          .join("+")}）`,
+        request,
+        costTime: Date.now() - t0,
+      });
+      return NextResponse.json({ status: "template", template: row });
+    }
 
     if (body.action === "bulk") {
       const ids = (body.tenantIds || []).map((s) => String(s).trim()).filter(Boolean);

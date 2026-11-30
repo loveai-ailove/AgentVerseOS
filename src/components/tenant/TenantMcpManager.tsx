@@ -69,8 +69,8 @@ export function TenantMcpManager() {
   }, []);
 
   const isAll = tenant === ALL_TENANTS;
-  const tpl = templateTenant(tenants);
-  const effTenant = isAll ? tpl?.id ?? "" : tenant;
+  // 「所有租户」= 模板修改模式：读/写都走 __all__（API 侧映射模板）
+  const effTenant = isAll ? ALL_TENANTS : tenant;
 
   const load = useCallback(async (id: string) => {
     if (!id) return;
@@ -94,8 +94,9 @@ export function TenantMcpManager() {
     void load(effTenant);
   }, [effTenant, load]);
 
-  // 「所有租户」模式：MCP 走统一策略（保持策略为唯一真相源）
+  // 单租户页「应用到全部租户」：写统一策略并下发（保持 hash 一致，避免与策略漂移）
   const saveViaPolicy = async (mcp: Record<string, McpServer>, restartMode: string) => {
+    const seedId = templateTenant(tenants)?.id ?? "";
     const p = await adminFetch<{ policy: Record<string, any> | null }>("/api/admin/tenants/policy");
     const ex = p.policy ?? {};
     const policy = {
@@ -108,7 +109,7 @@ export function TenantMcpManager() {
     };
     return adminFetch<{ applied: string[]; failed: Array<{ id: string; error: string }> }>(
       "/api/admin/tenants/policy",
-      { body: { policy, seedFrom: effTenant, tenantIds: [], restart: restartMode } },
+      { body: { policy, seedFrom: seedId, tenantIds: [], restart: restartMode } },
     );
   };
 
@@ -128,14 +129,16 @@ export function TenantMcpManager() {
     setError("");
     setMsg("");
     try {
-      let d: { status?: string; applied?: string[]; failed?: Array<{ id: string; error: string }> };
+      let d: { status?: string; applied?: string[]; failed?: Array<{ id: string; error: string }>; template?: { version: number } };
       if (isAll) {
-        // 「所有租户」：写入统一策略并下发（其余段保留现有策略）
-        if (!confirm(`将当前 MCP 配置（${Object.keys(next).length} 个 server）写入统一策略并同步到全部 ${tenants.length} 个容器？`)) {
+        // 「所有租户」= 模板修改模式：整体替换模板 mcp.servers（落库新版本，不碰容器）
+        if (!confirm(`将当前 MCP 配置（${Object.keys(next).length} 个 server）保存为统一模板新版本？\n保存后到「配置同步」页下发到全部租户。`)) {
           setSaving(false);
           return;
         }
-        d = await saveViaPolicy(next, restart);
+        d = await adminFetch("/api/admin/tenants/mcp", {
+          body: { tenant: ALL_TENANTS, servers: next },
+        });
       } else if (bulk) {
         // 单租户页的「全部应用」也走统一策略（保持 hash 一致，避免各租户与策略漂移）
         if (!confirm(`将当前 MCP 配置（${Object.keys(next).length} 个 server）写入统一策略并同步到全部 ${tenants.length} 个租户？`)) {
@@ -150,6 +153,8 @@ export function TenantMcpManager() {
       }
       if (d.applied) {
         setMsg(`同步完成：成功 ${d.applied.length}，失败 ${(d.failed || []).length}${(d.failed || []).length ? `（${d.failed!.map((f) => f.id + ": " + f.error).join("；")}` : ""}`);
+      } else if (d.template) {
+        setMsg(`已保存为统一模板 v${d.template.version}（未下发，请到「配置同步」页执行同步）`);
       } else {
         setMsg(`已保存：${d.status}`);
       }
@@ -171,15 +176,18 @@ export function TenantMcpManager() {
     setError("");
     setMsg("");
     try {
-      let d: { status?: string; applied?: string[]; failed?: Array<{ id: string; error: string }> };
+      let d: { status?: string; applied?: string[]; failed?: Array<{ id: string; error: string }>; template?: { version: number } };
       if (isAll) {
-        d = await saveViaPolicy(next, restart);
+        // 模板修改模式：删除 = 整体替换模板 mcp.servers
+        d = await adminFetch("/api/admin/tenants/mcp", {
+          body: { tenant: ALL_TENANTS, servers: next },
+        });
       } else {
         d = await adminFetch("/api/admin/tenants/mcp", {
           body: { tenant: tenant, servers: next, restart },
         });
       }
-      setMsg(d.applied ? `已删除 ${name}，同步成功 ${d.applied.length} 个容器` : `已删除 ${name}：${d.status}`);
+      setMsg(d.template ? `已删除 ${name}，模板保存为 v${d.template.version}（到「配置同步」页下发）` : d.applied ? `已删除 ${name}，同步成功 ${d.applied.length} 个容器` : `已删除 ${name}：${d.status}`);
       setServers(next);
     } catch (e) {
       setError((e as Error).message);
@@ -246,8 +254,8 @@ export function TenantMcpManager() {
 
       {isAll && (
         <div className="rounded-xl border border-blue-100 bg-blue-50/60 px-4 py-2.5 text-xs text-blue-800">
-          「所有租户」模式：保存/删除会写入统一策略并同步全部 {tenants.length} 个容器（MCP 为整体替换）。
-          {tpl ? `当前展示 ${tpl.id} 的配置作为模板参考（各租户实际值可能不同）。` : "暂无租户。"} 连接探测需选择具体租户。
+          「所有租户」= 模板修改模式：当前展示统一模板的 MCP 配置，保存/删除会写入模板新版本（不碰容器），
+          到「配置同步」页统一下发到全部 {tenants.length} 个租户。连接探测需选择具体租户。
         </div>
       )}
 
@@ -422,15 +430,17 @@ export function TenantMcpManager() {
               onClick={() => save(false)}
               className="rounded-lg bg-blue-600 px-5 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50"
             >
-              {saving ? "保存中…" : "保存到该租户"}
+              {saving ? "保存中…" : isAll ? "保存为统一模板" : "保存到该租户"}
             </button>
-            <button
-              disabled={saving}
-              onClick={() => save(true)}
-              className="rounded-lg bg-gray-100 px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-200 disabled:opacity-50"
-            >
-              应用到全部租户
-            </button>
+            {!isAll && (
+              <button
+                disabled={saving}
+                onClick={() => save(true)}
+                className="rounded-lg bg-gray-100 px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-200 disabled:opacity-50"
+              >
+                应用到全部租户
+              </button>
+            )}
             {isHttp && draft.url && (
               <button
                 disabled={saving}

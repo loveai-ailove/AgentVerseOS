@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { adminFetch } from "@/lib/tenant/api-client";
-import { ALL_TENANTS, TenantSelector, templateTenant, type TenantOpt } from "./TenantSelector";
+import { ALL_TENANTS, TenantSelector, type TenantOpt } from "./TenantSelector";
 
 interface ModelOpt {
   providerId: string;
@@ -45,8 +45,8 @@ export function TenantAgentManager() {
   const [msg, setMsg] = useState("");
 
   const isAll = tenant === ALL_TENANTS;
-  // 「所有租户」模式用第一个容器作模板展示（人设/身份逐租户可有差异）
-  const tpl = templateTenant(tenants);
+  // 「所有租户」= 模板修改模式：读/写都走 __all__（API 侧映射模板）
+  const effTenant = isAll ? ALL_TENANTS : tenant;
 
   const loadTenants = useCallback(async () => {
     try {
@@ -64,14 +64,13 @@ export function TenantAgentManager() {
   }, [loadTenants]);
 
   const load = useCallback(async () => {
-    const id = isAll ? tpl?.id : tenant;
-    if (!id) return;
+    if (!effTenant) return;
     setLoading(true);
     setError("");
     setMsg("");
     try {
       const d = await adminFetch<{ settings: { identity: Settings["identity"]; primaryModel: string }; persona: PersonaFile[] }>(
-        `/api/admin/tenants/agents?tenant=${encodeURIComponent(id)}&withPersona=1`,
+        `/api/admin/tenants/agents?tenant=${encodeURIComponent(effTenant)}&withPersona=1`,
       );
       setSettings({ identity: d.settings.identity, primaryModel: d.settings.primaryModel });
       const p: Record<string, string> = {};
@@ -83,7 +82,7 @@ export function TenantAgentManager() {
     } finally {
       setLoading(false);
     }
-  }, [isAll, tenant, tpl?.id]);
+  }, [effTenant]);
 
   useEffect(() => {
     void load();
@@ -98,21 +97,21 @@ export function TenantAgentManager() {
       // 只提交本页字段（工具策略/联网已并入「插件 & 技能」页统一管理）
       const payload = { identity: settings.identity, primaryModel: settings.primaryModel };
       if (isAll) {
-        const d = await adminFetch<{ applied: string[]; failed: Array<{ id: string; error: string }> }>(
+        // 「所有租户」= 模板修改模式：写模板对应段（新版本，不碰容器）
+        const d = await adminFetch<{ status: string; template?: { version: number } }>(
           "/api/admin/tenants/agents",
           {
             body: {
-              action: "bulk",
-              tenantIds: tenants.map((t) => t.id),
+              tenant: ALL_TENANTS,
               settings: payload,
               persona: tab === "persona" ? persona : undefined,
-              restart,
             },
           },
         );
         setMsg(
-          `已同步全部 ${tenants.length} 个租户：成功 ${d.applied.length}，失败 ${d.failed.length}` +
-            (d.failed.length ? `（${d.failed.map((f) => `${f.id}: ${f.error}`).join("；")}` : ""),
+          d.template
+            ? `已保存为统一模板 v${d.template.version}（未下发，请到「配置同步」页执行同步）`
+            : `已保存：${d.status}`,
         );
       } else {
         const d = await adminFetch<{ status: string }>("/api/admin/tenants/agents", {
@@ -148,9 +147,8 @@ export function TenantAgentManager() {
 
       {isAll && (
         <div className="rounded-xl border border-blue-100 bg-blue-50/60 px-4 py-2.5 text-xs text-blue-800">
-          「所有租户」模式：保存将同步全部 {tenants.length} 个容器。
-          {tpl ? `当前展示 ${tpl.id} 的配置作为模板参考（各租户实际值可能不同）。` : "暂无租户。"}
-          头像上传仅支持单租户。
+          「所有租户」= 模板修改模式：当前展示统一模板（身份/主模型 + 人设 3 文件），保存写入模板新版本（不碰容器），
+          到「配置同步」页统一下发到全部 {tenants.length} 个租户。头像上传仅支持单租户（USER.md 属用户个人数据，不入模板）。
         </div>
       )}
 
@@ -186,9 +184,11 @@ export function TenantAgentManager() {
             {tab === "persona" && (
               <div className="space-y-4">
                 <p className="text-xs text-gray-400">
-                  智能体工作区的人格与偏好文件。保存即时生效（新会话注入），不需要重启容器。
+                  {isAll
+                    ? "模板人设 3 文件（同步时整体下发）；USER.md 属用户个人数据，不入模板。"
+                    : "智能体工作区的人格与偏好文件。保存即时生效（新会话注入），不需要重启容器。"}
                 </p>
-                {(["SOUL.md", "IDENTITY.md", "USER.md", "AGENTS.md"] as const).map((f) => (
+                {(isAll ? (["SOUL.md", "IDENTITY.md", "AGENTS.md"] as const) : (["SOUL.md", "IDENTITY.md", "USER.md", "AGENTS.md"] as const)).map((f) => (
                   <div key={f}>
                     <div className="mb-1 flex items-baseline gap-2">
                       <span className="font-mono text-xs font-medium text-gray-700">{f}</span>
@@ -341,7 +341,7 @@ export function TenantAgentManager() {
                 </select>
               )}
               <span className="text-xs text-gray-400">
-                {isAll ? `保存 = 同步全部 ${tenants.length} 个容器` : "保存 = 仅当前租户"}
+                {isAll ? "保存 = 写入统一模板（下发在「配置同步」页）" : "保存 = 仅当前租户"}
               </span>
             </div>
             <button
@@ -349,7 +349,7 @@ export function TenantAgentManager() {
               onClick={save}
               className="rounded-lg bg-blue-600 px-5 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50"
             >
-              {saving ? "保存中…" : isAll ? `同步到所有租户` : "保存"}
+              {saving ? "保存中…" : isAll ? "保存为统一模板" : "保存"}
             </button>
           </div>
         </div>

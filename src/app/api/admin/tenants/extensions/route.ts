@@ -1,9 +1,16 @@
 import { NextResponse } from "next/server";
 import { handleApiError } from "@/lib/api";
 import { requireApiPermission } from "@/lib/auth/api-auth";
+import { getCurrentUser } from "@/lib/auth/current-user";
 import { logOperation } from "@/lib/logger";
 import { OperType } from "@/generated/prisma/client";
 import type { ConfigRestartMode } from "@/lib/tenant/ops";
+import {
+  TEMPLATE_TENANT_ID,
+  getTemplateExtensionSwitches,
+  pickRunningTenantId,
+  saveTemplateExtensionSwitches,
+} from "@/lib/tenant/agent-template";
 import {
   bulkApply,
   getPluginConfig,
@@ -27,7 +34,10 @@ function parseRestart(v: unknown): ConfigRestartMode {
  * 插件 & 技能统一管理
  * GET ?tenant=&kind=plugins|skills → { container, running, items }
  *   容器未运行时返回 { running:false }（UI 引导启动）
+ * GET ?tenant=__all__&kind= → 清单取第一个运行中容器的 CLI，开关状态改为模板值
+ *   （模板未显式设置的条目保持清单实际值）
  * GET ?tenant=&kind=&id=&what=config → { config }  读插件/技能额外配置
+ * POST { tenant:"__all__", kind, entries: { id: bool } } → 整图写入模板开关（新版本，不碰容器）
  * POST { tenant, kind, id, enabled, restart } → { status }  单租户开关
  * POST { tenantIds:[...], kind, id, enabled, restart } → { applied, failed }  批量
  * POST { tenant, kind, id, config, restart } → { status }  保存额外配置（整体替换）
@@ -45,7 +55,37 @@ export async function GET(request: Request) {
       const config = kind === "skills" ? await getSkillConfig(tenant, id) : await getPluginConfig(tenant, id);
       return NextResponse.json({ config });
     }
+    // 「所有租户」= 模板修改模式：清单用第一个运行中容器，开关状态取模板值
+    let listTenant: string | null = tenant;
+    let templateMode = false;
+    if (tenant === TEMPLATE_TENANT_ID) {
+      templateMode = true;
+      listTenant = await pickRunningTenantId();
+      if (!listTenant) {
+        return NextResponse.json({ running: false, items: [], switches: await getTemplateExtensionSwitches(kind === "skills" ? "skills" : "plugins") });
+      }
+    }
+    const listKind = kind === "skills" ? "skills" : "plugins";
     try {
+      if (templateMode) {
+        // 开关覆盖为模板值（模板未显式设置的条目保持 CLI 清单实际值）
+        const switches = await getTemplateExtensionSwitches(listKind);
+        if (kind === "skills") {
+          const d = await listSkills(listTenant);
+          d.skills.forEach((s) => {
+            if (s.name in switches) s.enabled = switches[s.name];
+          });
+          d.skills.sort((a, b) => Number(b.enabled) - Number(a.enabled) || a.name.localeCompare(b.name));
+          return NextResponse.json({ running: true, items: d.skills, switches });
+        }
+        const d = await listPlugins(listTenant);
+        d.plugins.forEach((p) => {
+          const id = p.id || p.name;
+          if (id in switches) p.enabled = switches[id];
+        });
+        d.plugins.sort((a, b) => Number(b.enabled) - Number(a.enabled) || a.name.localeCompare(b.name));
+        return NextResponse.json({ running: true, items: d.plugins, switches });
+      }
       if (kind === "skills") {
         const d = await listSkills(tenant);
         return NextResponse.json({ running: true, items: d.skills });
@@ -54,7 +94,7 @@ export async function GET(request: Request) {
       return NextResponse.json({ running: true, items: d.plugins });
     } catch (e) {
       if ((e as Error).message === "CONTAINER_NOT_RUNNING") {
-        return NextResponse.json({ running: false, items: [] });
+        return NextResponse.json(templateMode ? { running: false, items: [], switches: await getTemplateExtensionSwitches(listKind) } : { running: false, items: [] });
       }
       throw e;
     }
@@ -75,10 +115,33 @@ export async function POST(request: Request) {
       enabled?: boolean;
       restart?: ConfigRestartMode;
       config?: Record<string, unknown> | null;
+      /** 「所有租户」（模板模式）：整图开关 */
+      entries?: Record<string, boolean>;
+      note?: string;
     };
     const kind = body.kind === "skills" ? "skills" : "plugins";
     const id = String(body.id || "").trim();
     const restart = parseRestart(body.restart);
+
+    // 「所有租户」= 模板修改模式：整图写入模板开关（校验后新版本，不碰容器）
+    if (String(body.tenant || "").trim() === TEMPLATE_TENANT_ID) {
+      if (!body.entries || typeof body.entries !== "object") throw new Error("缺少 entries（开关图）");
+      const user = await getCurrentUser();
+      const row = await saveTemplateExtensionSwitches(
+        kind,
+        body.entries,
+        typeof body.note === "string" && body.note.trim() ? body.note.trim().slice(0, 200) : null,
+        user?.username ?? "unknown",
+      );
+      await logOperation({
+        module: "租户管理",
+        operType: OperType.UPDATE,
+        description: `模板 v${row.version} ${kind === "skills" ? "技能" : "插件"}开关保存（${Object.keys(body.entries).length} 项）`,
+        request,
+        costTime: Date.now() - t0,
+      });
+      return NextResponse.json({ status: "template", template: row });
+    }
 
     // 保存额外配置（整体替换；config 字段存在才处理，区别于开关）
     if (body.config !== undefined) {

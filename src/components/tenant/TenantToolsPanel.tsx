@@ -9,8 +9,8 @@ import { adminFetch } from "@/lib/tenant/api-client";
  * - custom：完全白名单（勾选工具）
  * - alsoAllow / deny：逗号分隔，对所有 profile 生效
  * - 联网：web search / web fetch 三态（未设置/开/关）
- * @param isAll 「所有租户」模式：保存走统一策略 API（POST /api/admin/tenants/policy）
- * @param templateId 「所有租户」模式的模板租户（首次建策略时取基线）
+ * @param isAll 「所有租户」= 模板修改模式：读写都走 __all__（API 映射模板 tools.* 段）
+ * @param templateId 兼容参数（模板模式下不再需要播种租户，保留签名不变）
  * @param onSaved 保存成功回调（用于刷新同步状态）
  */
 export function TenantToolsPanel({
@@ -50,28 +50,13 @@ export function TenantToolsPanel({
     setError("");
     setMsg("");
     try {
-      // 「所有租户」模式：统一策略存在时以策略为源，否则取模板租户当前值
-      let toolPolicy: { profile: string | null; alsoAllow: string[]; deny: string[]; allow: string[] } | null = null;
-      let ws: boolean | null = null;
-      let wf: boolean | null = null;
-      if (isAll) {
-        const p = await adminFetch<{ policy: { toolPolicy: { profile: string | null; alsoAllow: string[]; deny: string[]; allow: string[] }; webSearchEnabled: boolean | null; webFetchEnabled: boolean | null } | null }>(
-          "/api/admin/tenants/policy",
-        );
-        if (p.policy) {
-          toolPolicy = p.policy.toolPolicy;
-          ws = p.policy.webSearchEnabled;
-          wf = p.policy.webFetchEnabled;
-        }
-      }
-      if (!toolPolicy) {
-        const d = await adminFetch<{ settings: { webSearchEnabled: boolean | null; webFetchEnabled: boolean | null; toolPolicy: { profile: string | null; alsoAllow: string[]; deny: string[]; allow: string[] } } }>(
-          `/api/admin/tenants/agents?tenant=${encodeURIComponent(tenantId)}`,
-        );
-        toolPolicy = d.settings.toolPolicy;
-        ws = d.settings.webSearchEnabled;
-        wf = d.settings.webFetchEnabled;
-      }
+      // isAll 时 tenantId = "__all__"：读模板映射的 tools.* 段；单租户读该租户当前值
+      const d = await adminFetch<{ settings: { webSearchEnabled: boolean | null; webFetchEnabled: boolean | null; toolPolicy: { profile: string | null; alsoAllow: string[]; deny: string[]; allow: string[] } } }>(
+        `/api/admin/tenants/agents?tenant=${encodeURIComponent(tenantId)}`,
+      );
+      const toolPolicy = d.settings.toolPolicy;
+      const ws = d.settings.webSearchEnabled;
+      const wf = d.settings.webFetchEnabled;
       const prof = toolPolicy.profile;
       setProfile(prof ? prof : toolPolicy.allow.length ? "custom" : "full");
       setAllow(new Set(toolPolicy.allow));
@@ -149,33 +134,20 @@ export function TenantToolsPanel({
         });
         setMsg(`已保存：${d.status}`);
       } else {
-        // 统一策略：只改工具/联网段，其余段保留现有策略（无策略则从模板租户播种基线）
-        const p = await adminFetch<{
-          policy: Record<string, any> | null;
-        }>("/api/admin/tenants/policy");
-        const ex = (p.policy ?? {}) as Record<string, any>;
-        const policy = {
-          toolPolicy,
-          webSearchEnabled: wsV,
-          webFetchEnabled: wfV,
-          plugins: (ex.plugins ?? {}) as Record<string, boolean>,
-          skills: (ex.skills ?? {}) as Record<string, boolean>,
-          mcp: (ex.mcp ?? {}) as Record<string, any>,
-        };
-        const d = await adminFetch<{ applied: string[]; failed: Array<{ id: string; error: string }> }>(
-          "/api/admin/tenants/policy",
+        // 「所有租户」= 模板修改模式：写模板 tools.* 段（新版本，不碰容器）
+        const d = await adminFetch<{ status: string; template?: { version: number } }>(
+          "/api/admin/tenants/agents",
           {
             body: {
-              policy,
-              seedFrom: templateId,
-              tenantIds: [], // 空 = 全部租户
-              restart,
+              tenant: tenantId, // "__all__"
+              settings: { toolPolicy, webSearchEnabled: wsV, webFetchEnabled: wfV },
             },
           },
         );
         setMsg(
-          `统一策略已保存并同步：成功 ${d.applied.length}，失败 ${d.failed.length}` +
-            (d.failed.length ? `（${d.failed.map((f) => `${f.id}: ${f.error}`).join("；")}` : ""),
+          d.template
+            ? `已保存为统一模板 v${d.template.version}（未下发，请到「配置同步」页执行同步）`
+            : `已保存：${d.status}`,
         );
       }
       onSaved?.(msg);
@@ -324,13 +296,13 @@ export function TenantToolsPanel({
           </div>
 
           <div className="flex items-center justify-end gap-3">
-            <span className="text-xs text-gray-400">{isAll ? "保存 = 写入统一策略并同步全部容器" : "保存 = 仅当前租户"}</span>
+            <span className="text-xs text-gray-400">{isAll ? "保存 = 写入统一模板（下发在「配置同步」页）" : "保存 = 仅当前租户"}</span>
             <button
               disabled={saving}
               onClick={save}
               className="rounded-lg bg-blue-600 px-5 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50"
             >
-              {saving ? "保存中…" : isAll ? "保存并同步所有租户" : "保存工具策略"}
+              {saving ? "保存中…" : isAll ? "保存为统一模板" : "保存工具策略"}
             </button>
           </div>
         </div>

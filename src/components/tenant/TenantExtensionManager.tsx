@@ -35,12 +35,11 @@ type View = "installed" | "hub";
 
 export function TenantExtensionManager() {
   const [tenants, setTenants] = useState<TenantOpt[]>([]);
-  // 2026-11-27：默认「所有租户」（保存 = 统一策略同步全部容器）
+  // 2026-11-30：「所有租户」= 模板修改模式（开关写入出厂模板，下发在「配置同步」页）
   const [tenant, setTenant] = useState<string>(ALL_TENANTS);
   const [kind, setKind] = useState<Kind>("tools");
   const [view, setView] = useState<View>("installed");
-  const [policyBase, setPolicyBase] = useState<Record<string, any> | null>(null); // 已有统一策略（保存时其余段保持不变）
-  const [policyMap, setPolicyMap] = useState<Record<string, boolean>>({}); // 「所有租户」模式：当前 kind 的开关状态
+  const [policyMap, setPolicyMap] = useState<Record<string, boolean>>({}); // 「所有租户」模式：当前 kind 的开关状态（读自模板）
   const [policyDirty, setPolicyDirty] = useState(false);
   const [policySaving, setPolicySaving] = useState(false);
 
@@ -84,7 +83,10 @@ export function TenantExtensionManager() {
 
   const isAll = tenant === ALL_TENANTS;
   const tpl = templateTenant(tenants);
-  const effTenant = isAll ? tpl?.id ?? "" : tenant;
+  // 清单/开关/工具面板走 __all__（API 侧映射模板；清单由服务端挑运行中容器）；
+  // 需要真实容器的操作（启动容器）用 cliTenant
+  const effTenant = isAll ? ALL_TENANTS : tenant;
+  const cliTenant = isAll ? tpl?.id ?? "" : tenant;
 
   const load = useCallback(async (id: string, k: Kind) => {
     if (!id || k === "tools") return;
@@ -112,37 +114,16 @@ export function TenantExtensionManager() {
     }
   }, [effTenant, kind, view, load]);
 
-  // 「所有租户」模式：加载已有统一策略（保存时合并，不动其余段）
+  // 「所有租户」模式：清单的 enabled 已由 API 覆盖为模板开关值（未入模板的条目保持清单实际值）
   useEffect(() => {
     if (!isAll || kind === "tools") return;
-    let cancelled = false;
-    (async () => {
-      try {
-        const d = await adminFetch<{ policy: Record<string, any> | null }>("/api/admin/tenants/policy");
-        if (!cancelled) {
-          setPolicyBase(d.policy);
-          setPolicyDirty(false);
-        }
-      } catch {
-        if (!cancelled) setPolicyBase(null);
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [isAll, kind]);
-
-  // 「所有租户」模式：开关图 = 已有策略 ∪ 模板租户清单（未入策略的条目用模板值）
-  useEffect(() => {
-    if (!isAll || kind === "tools") return;
-    const base = (policyBase ? (kind === "plugins" ? policyBase.plugins : policyBase.skills) : {}) as Record<string, boolean>;
-    const map: Record<string, boolean> = { ...base };
+    const map: Record<string, boolean> = {};
     for (const it of items) {
       const id = kind === "skills" ? it.name : it.id || it.name;
-      if (!(id in map)) map[id] = it.enabled;
+      map[id] = it.enabled;
     }
     setPolicyMap(map);
-  }, [isAll, kind, items, policyBase]);
+  }, [isAll, kind, items]);
 
   // 切换租户/类型时清空广场结果
   useEffect(() => {
@@ -154,11 +135,11 @@ export function TenantExtensionManager() {
   const toggle = async (item: Item) => {
     const id = kind === "skills" ? item.name : item.id || item.name;
     if (isAll) {
-      // 「所有租户」模式：只改本地策略图，点「保存并同步所有租户」统一下发
+      // 「所有租户」模式：只改本地开关图，点「保存为统一模板」写入出厂模板
       const cur = policyMap[id] ?? item.enabled;
       setPolicyMap((prev) => ({ ...prev, [id]: !cur }));
       setPolicyDirty(true);
-      setMsg(`「${item.name}」已${cur ? "设为禁用" : "设为启用"}（本地待下发），点「保存并同步所有租户」生效`);
+      setMsg(`「${item.name}」已${cur ? "设为禁用" : "设为启用"}（本地待保存），点「保存为统一模板」生效`);
       return;
     }
     setBusy(id);
@@ -187,7 +168,7 @@ export function TenantExtensionManager() {
     setMsg("启动容器中（首次可能需 1-2 分钟）…");
     try {
       const d = await adminFetch<{ status: string }>("/api/admin/tenants", {
-        body: { tenantId: effTenant, action: "start" },
+        body: { tenantId: cliTenant, action: "start" },
       });
       setMsg(`容器操作结果：${d.status}，重新加载清单…`);
       await load(effTenant, kind);
@@ -205,16 +186,14 @@ export function TenantExtensionManager() {
     setError("");
     setMsg("");
     try {
-      // 走统一策略（与「所有租户」模式同源，保持各租户与策略 hash 一致）
-      const base = (policyBase ? (kind === "plugins" ? policyBase.plugins : policyBase.skills) : {}) as Record<string, boolean>;
-      const map: Record<string, boolean> = { ...base };
+      // 单租户页「全部应用」仍走统一策略（直改全部容器；同步页可反向对账）
+      const map: Record<string, boolean> = {};
       for (const it of items) {
         const iid = kind === "skills" ? it.name : it.id || it.name;
-        if (!(iid in map)) map[iid] = it.enabled;
+        map[iid] = it.enabled;
       }
       map[id] = !item.enabled;
       const d = await doPostPolicy(map);
-      setPolicyDirty(false);
       setMsg(
         `批量完成：成功 ${d.applied.length}，失败 ${d.failed.length}` +
           (d.failed.length ? `（${d.failed.map((f) => `${f.id}: ${f.error}`).join("；")}` : ""),
@@ -229,9 +208,11 @@ export function TenantExtensionManager() {
     }
   };
 
-  // 把当前 kind 的完整开关图（已有策略 ∪ 清单）下发为统一策略
+  // 单租户页「全部应用」：把当前 kind 的完整开关图写入统一策略并直改全部容器
   const doPostPolicy = async (map: Record<string, boolean>): Promise<{ applied: string[]; failed: Array<{ id: string; error: string }> }> => {
-    const ex = policyBase ?? {};
+    const seedId = templateTenant(tenants)?.id ?? "";
+    const p = await adminFetch<{ policy: Record<string, any> | null }>("/api/admin/tenants/policy");
+    const ex = (p.policy ?? {}) as Record<string, any>;
     const policy = {
       toolPolicy: ex.toolPolicy ?? { profile: null, alsoAllow: [], deny: [], allow: [] },
       webSearchEnabled: ex.webSearchEnabled ?? null,
@@ -240,22 +221,19 @@ export function TenantExtensionManager() {
       skills: kind === "skills" ? map : ((ex.skills ?? {}) as Record<string, boolean>),
       mcp: (ex.mcp ?? {}) as Record<string, any>,
     };
-    const d = await adminFetch<{ applied: string[]; failed: Array<{ id: string; error: string }> }>(
+    return adminFetch<{ applied: string[]; failed: Array<{ id: string; error: string }> }>(
       "/api/admin/tenants/policy",
       {
-        body: { policy, seedFrom: effTenant, tenantIds: [], restart: "if-running" },
+        body: { policy, seedFrom: seedId, tenantIds: [], restart: "if-running" },
       },
     );
-    setPolicyBase(policy);
-    return d;
   };
 
-  // 「所有租户」模式：统一策略下发（只改当前 kind 段，其余段保留现有策略；无策略则从模板租户播种）
+  // 「所有租户」模式：开关图写入出厂模板（新版本，不碰容器）
   const savePolicy = async () => {
-    if (!effTenant) return;
     if (
       !confirm(
-        `将把${kind === "plugins" ? "插件" : "技能"}开关（${Object.keys(policyMap).length} 项）写入统一策略，并同步到全部 ${tenants.length} 个容器？`,
+        `将把${kind === "plugins" ? "插件" : "技能"}开关（${Object.keys(policyMap).length} 项）保存为统一模板新版本？\n保存后到「配置同步」页下发到全部租户。`,
       )
     )
       return;
@@ -263,11 +241,15 @@ export function TenantExtensionManager() {
     setError("");
     setMsg("");
     try {
-      const d = await doPostPolicy(policyMap);
+      const d = await adminFetch<{ status: string; template?: { version: number } }>(
+        "/api/admin/tenants/extensions",
+        { body: { tenant: ALL_TENANTS, kind: kind === "skills" ? "skills" : "plugins", entries: policyMap } },
+      );
       setPolicyDirty(false);
       setMsg(
-        `统一策略已同步：成功 ${d.applied.length}，失败 ${d.failed.length}` +
-          (d.failed.length ? `（${d.failed.map((f) => `${f.id}: ${f.error}`).join("；")}` : ""),
+        d.template
+          ? `已保存为统一模板 v${d.template.version}（未下发，请到「配置同步」页执行同步）`
+          : `已保存：${d.status}`,
       );
     } catch (e) {
       setError((e as Error).message);
@@ -467,22 +449,21 @@ export function TenantExtensionManager() {
 
       {isAll && kind !== "tools" && (
         <div className="rounded-xl border border-blue-100 bg-blue-50/60 px-4 py-2.5 text-xs text-blue-800">
-          「所有租户」模式：开关变更先记录在本地，点「保存并同步所有租户」写入统一策略并下发全部 {tenants.length} 个容器。
-          {tpl ? `清单展示 ${tpl.id} 作为模板参考。` : "暂无租户。"}广场安装/卸载、单条配置编辑需选择具体租户。
+          「所有租户」= 模板修改模式：开关状态读自统一模板，变更先记录在本地，点「保存为统一模板」写入出厂模板新版本（不碰容器），
+          到「配置同步」页统一下发到全部 {tenants.length} 个租户。广场安装/卸载、单条配置编辑需选择具体租户。
         </div>
       )}
       {isAll && kind !== "tools" && (
         <div className="flex items-center justify-between rounded-xl border border-gray-200 bg-white px-4 py-2.5 shadow-sm">
           <span className="text-xs text-gray-500">
-            {policyDirty ? "有未下发的开关变更" : "开关状态与统一策略一致（无未下发变更）"}
-            {policyBase ? " · 统一策略已存在" : " · 统一策略尚未建立（首次保存将从模板租户播种基线）"}
+            {policyDirty ? "有未保存的开关变更" : "开关状态与统一模板一致（无未保存变更）"}
           </span>
           <button
             disabled={policySaving || !effTenant || !policyDirty}
             onClick={savePolicy}
             className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50"
           >
-            {policySaving ? "同步中…" : "保存并同步所有租户"}
+            {policySaving ? "保存中…" : "保存为统一模板"}
           </button>
         </div>
       )}
@@ -562,7 +543,7 @@ export function TenantExtensionManager() {
                         className={`relative h-5 w-9 rounded-full transition-colors ${
                           enabled ? "bg-emerald-500" : "bg-gray-300"
                         } disabled:opacity-50`}
-                        title={isAll ? "修改后点「保存并同步所有租户」下发" : enabled ? "点击禁用" : "点击启用"}
+                        title={isAll ? "修改后点「保存为统一模板」写入模板" : enabled ? "点击禁用" : "点击启用"}
                       >
                         <span
                           className={`absolute top-0.5 h-4 w-4 rounded-full bg-white shadow transition-all ${
@@ -733,8 +714,10 @@ export function TenantExtensionManager() {
       )}
 
       <p className="text-xs text-gray-400">
-        开关/配置写入租户 openclaw.json 的 plugins.entries / skills.entries（留 .pre-edit 备份）；「全部应用」串行下发到所有租户；
-        广场安装走 ClawHub（容器内需在线）；{kindLabel === "插件" ? "插件安装/卸载后自动重启容器" : "技能卸载 = 删除容器内技能目录（不可恢复）"}。
+        {isAll
+          ? "开关写入出厂模板的 plugins.entries / skills.entries；保存为模板新版本后到「配置同步」页统一下发。"
+          : `开关/配置写入租户 openclaw.json 的 plugins.entries / skills.entries（留 .pre-edit 备份）；「全部应用」串行下发到所有租户；
+        广场安装走 ClawHub（容器内需在线）；${kindLabel === "插件" ? "插件安装/卸载后自动重启容器" : "技能卸载 = 删除容器内技能目录（不可恢复）"}。`}
       </p>
 
       {/* ---------- 配置编辑弹窗 ---------- */}

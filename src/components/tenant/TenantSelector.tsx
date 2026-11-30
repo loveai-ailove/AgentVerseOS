@@ -1,8 +1,9 @@
 "use client";
 
 /**
- * 租户选择器（2026-11-27）：第一项固定「所有租户」，各配置页默认选中。
- * 选「所有租户」时，保存 = 同步所有容器（走统一策略 / 各页批量接口）。
+ * 租户选择器（2026-11-27；2026-11-30 语义更新）：第一项固定「所有租户」，各配置页默认选中。
+ * 选「所有租户」= 模板修改模式：保存写入出厂模板（AgentTemplate 新版本，不碰容器），
+ * 下发在「配置同步」页执行；选具体租户 = 直改该租户的个人配置。
  */
 export const ALL_TENANTS = "__all__";
 
@@ -28,7 +29,7 @@ export function TenantSelector({
       className="rounded-lg border border-gray-200 px-3 py-2 text-sm"
     >
       <option value={ALL_TENANTS}>
-        所有租户（{tenants.length}）· 保存同步全部容器
+        所有租户（统一模板 · {tenants.length} 个租户）
       </option>
       {tenants.map((t) => (
         <option key={t.id} value={t.id}>
