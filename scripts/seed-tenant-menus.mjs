@@ -1,6 +1,10 @@
 /**
- * 幂等菜单种子：给现有（非空）库补 "租户管理" 目录 + 5 菜单 + 4 按钮，并挂给超级管理员角色。
+ * 幂等菜单种子：给非空库补 "租户管理" 目录 + 菜单 + 按钮，并挂给超级管理员角色。
  * bootstrap.ts 只在空库跑，本脚本用于已在运行的库。可重复执行（已存在则跳过）。
+ * 注意：server 启动时的 menu-sync.ts 会自动同步同样的菜单，本脚本主要用于离线修复。
+ *
+ * 2026-11-30 配置入口合并：模型/容器配置/插件技能/MCP/智能体/统一策略六页
+ * 收敛为「智能体配置」+「配置同步」两页（旧页面 302 兕底）。
  *
  * 运行：node scripts/seed-tenant-menus.mjs
  */
@@ -23,7 +27,7 @@ function loadEnv() {
 }
 loadEnv();
 
-// "租户管理" 目录 + 5 菜单 + 4 按钮（与 bootstrap.ts 保持一致）
+// "租户管理" 目录 + 5 菜单 + 5 按钮（与 bootstrap.ts / menu-sync.ts 保持一致）
 const DIRECTORY = {
   name: "租户管理",
   type: "DIRECTORY",
@@ -35,15 +39,16 @@ const DIRECTORY = {
 const MENUS = [
   { name: "容器管理", path: "/admin/tenants/containers", component: "admin/tenants/containers/page", perms: "tenant:ops:list", orderNum: 1 },
   { name: "镜像升级", path: "/admin/tenants/image", component: "admin/tenants/image/page", perms: "tenant:image:list", orderNum: 2 },
-  { name: "容器配置", path: "/admin/tenants/config", component: "admin/tenants/config/page", perms: "tenant:config:list", orderNum: 3 },
   { name: "容器日志", path: "/admin/tenants/logs", component: "admin/tenants/logs/page", perms: "tenant:logs:list", orderNum: 4 },
-  { name: "模型管理", path: "/admin/tenants/models", component: "admin/tenants/models/page", perms: "tenant:model:list", orderNum: 5 },
+  { name: "智能体配置", path: "/admin/tenants/agent-config", component: "admin/tenants/agent-config/page", perms: "tenant:agentconfig:list", orderNum: 6 },
+  { name: "配置同步", path: "/admin/tenants/sync", component: "admin/tenants/sync/page", perms: "tenant:agentconfig:list", orderNum: 7 },
 ];
 const BUTTONS = [
   { menuPath: "/admin/tenants/containers", name: "容器操作", perms: "tenant:ops:manage" },
   { menuPath: "/admin/tenants/image", name: "镜像升级", perms: "tenant:image:manage" },
-  { menuPath: "/admin/tenants/config", name: "编辑配置", perms: "tenant:config:manage" },
-  { menuPath: "/admin/tenants/models", name: "模型编辑与下发", perms: "tenant:model:manage" },
+  { menuPath: "/admin/tenants/agent-config", name: "保存配置模板", perms: "tenant:agentconfig:manage" },
+  { menuPath: "/admin/tenants/sync", name: "执行同步", perms: "tenant:agentconfig:sync" },
+  { menuPath: "/admin/tenants/sync", name: "配置回滚", perms: "tenant:agentconfig:rollback" },
 ];
 
 const conn = await mysql.createConnection({

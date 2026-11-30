@@ -271,3 +271,31 @@ model SysLoginLog {
   @@index([username])
   @@map("sys_login_log")
 }
+
+// ---------- 智能体配置模板（厂家统一管控，2026-11-30） ----------
+
+/// 智能体配置出厂模板：唯一事实来源，版本化保存，同步下发到全部租户
+model AgentTemplate {
+  id        Int      @id @default(autoincrement())
+  version   Int      @unique
+  files     Json     // { openclaw: <管控字段集>, personas: { "AGENTS.md": "...", ... } }
+  filesHash String   @map("files_hash") @db.VarChar(64)
+  note      String?  @db.Text
+  createdBy String   @map("created_by") @db.VarChar(191)
+  createdAt DateTime @default(now()) @map("created_at")
+
+  @@map("agent_template")
+}
+
+/// 租户同步状态：对账结果 + 最后成功同步的模板版本
+model OcTenantSync {
+  id              Int       @id @default(autoincrement())
+  tenantId        String    @unique @map("tenant_id") @db.VarChar(191)
+  templateVersion Int       @map("template_version")
+  status          String    @db.VarChar(32) // synced | drifted | failed | pending
+  detail          Json?     // 差异明细 / 失败原因
+  syncedAt        DateTime? @map("synced_at")
+  checkedAt       DateTime? @map("checked_at")
+
+  @@map("oc_tenant_sync")
+}

@@ -1,7 +1,6 @@
-import { requirePermission } from "@/lib/auth/permission";
-import { TenantPolicyManager } from "@/components/tenant/TenantPolicyManager";
+import { redirect } from "next/navigation";
 
-export default async function TenantPolicyPage() {
-  await requirePermission("tenant:policy:list");
-  return <TenantPolicyManager />;
+// 2026-11-30 统一策略重定位为「配置同步」（模板 vs 租户对账），保留路由 302 兜底旧书签。
+export default function RedirectPage() {
+  redirect("/admin/tenants/sync");
 }

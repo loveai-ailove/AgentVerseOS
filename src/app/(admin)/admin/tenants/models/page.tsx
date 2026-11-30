@@ -1,7 +1,6 @@
-import { requirePermission } from "@/lib/auth/permission";
-import { TenantModelManager } from "@/components/tenant/TenantModelManager";
+import { redirect } from "next/navigation";
 
-export default async function TenantModelsPage() {
-  await requirePermission("tenant:model:list");
-  return <TenantModelManager />;
+// 2026-11-30 配置入口合并：本页并入「智能体配置」（出厂模板编辑），保留路由 302 兜底旧书签。
+export default function RedirectPage() {
+  redirect("/admin/tenants/agent-config");
 }

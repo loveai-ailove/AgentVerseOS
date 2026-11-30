@@ -157,19 +157,6 @@ async function createDefaultMenus(tx: PrismaClient) {
     },
   });
 
-  const tenantConfig = await tx.sysMenu.create({
-    data: {
-      parentId: tenantRoot.id,
-      name: "容器配置",
-      type: MenuType.MENU,
-      path: "/admin/tenants/config",
-      component: "admin/tenants/config/page",
-      perms: "tenant:config:list",
-      orderNum: 3,
-      status: Status.ACTIVE,
-    },
-  });
-
   const tenantLogs = await tx.sysMenu.create({
     data: {
       parentId: tenantRoot.id,
@@ -183,18 +170,8 @@ async function createDefaultMenus(tx: PrismaClient) {
     },
   });
 
-  const tenantModels = await tx.sysMenu.create({
-    data: {
-      parentId: tenantRoot.id,
-      name: "模型管理",
-      type: MenuType.MENU,
-      path: "/admin/tenants/models",
-      component: "admin/tenants/models/page",
-      perms: "tenant:model:list",
-      orderNum: 5,
-      status: Status.ACTIVE,
-    },
-  });
+  // 2026-11-30 配置入口合并：容器配置/模型管理/插件技能/MCP/智能体/统一策略六页
+  // 不再单独建菜单，由 TENANT_FEATURE_MENUS（智能体配置 + 配置同步）接管，旧页面 302 兕底
 
   const tenantFeatureMenus = [] as number[];
   for (const m of TENANT_FEATURE_MENUS) {
@@ -232,11 +209,9 @@ async function createDefaultMenus(tx: PrismaClient) {
     [loginLogMenu.id, "登录日志导出", "log:login:export"],
     [tenantContainers.id, "容器操作", "tenant:ops:manage"],
     [tenantImage.id, "镜像升级", "tenant:image:manage"],
-    [tenantConfig.id, "编辑配置", "tenant:config:manage"],
-    [tenantModels.id, "模型编辑与下发", "tenant:model:manage"],
-    [tenantFeatureMenus[0], "保存智能体配置", "tenant:agent:manage"],
-    [tenantFeatureMenus[1], "插件/技能开关", "tenant:ext:manage"],
-    [tenantFeatureMenus[2], "编辑 MCP", "tenant:mcp:manage"],
+    [tenantFeatureMenus[0], "保存配置模板", "tenant:agentconfig:manage"],
+    [tenantFeatureMenus[1], "执行同步", "tenant:agentconfig:sync"],
+    [tenantFeatureMenus[1], "配置回滚", "tenant:agentconfig:rollback"],
   ] as const;
 
   const buttonMenus = [] as number[];
@@ -257,7 +232,7 @@ async function createDefaultMenus(tx: PrismaClient) {
     buttonMenus.push(button.id);
   }
 
-  return [dashboard.id, systemRoot.id, userMenu.id, roleMenu.id, menuMenu.id, deptMenu.id, logRoot.id, operLogMenu.id, loginLogMenu.id, tenantRoot.id, tenantContainers.id, tenantImage.id, tenantConfig.id, tenantLogs.id, tenantModels.id, ...tenantFeatureMenus, ...buttonMenus];
+  return [dashboard.id, systemRoot.id, userMenu.id, roleMenu.id, menuMenu.id, deptMenu.id, logRoot.id, operLogMenu.id, loginLogMenu.id, tenantRoot.id, tenantContainers.id, tenantImage.id, tenantLogs.id, ...tenantFeatureMenus, ...buttonMenus];
 }
 
 export async function bootstrapSystem() {

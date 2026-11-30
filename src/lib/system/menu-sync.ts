@@ -1,12 +1,11 @@
 /**
- * 菜单幂等同步（2026-11-26 P1）
+ * 菜单幂等同步（2026-11-26 P1；2026-11-30 菜单收敛：配置入口合并）
  *
- * 存量库没有 P1 新增的租户子菜单（智能体配置/插件技能/MCP）。
- * 本模块在 server 启动时（instrumentation register）幂等处理：
+ * 存量库没有新增的租户子菜单。本模块在 server 启动时（instrumentation register）幂等处理：
  * - 只认「已存在租户管理根菜单」的库（全新安装走 bootstrap，不重复建）
  * - 菜单按 path 判重；按钮权限按 parentId+perms 判重
  * - 幂等改名：根目录 租户管理→容器管理；子页 容器管理→容器列表
- * - 删除废弃菜单：网关状态（服务器状态已并入工作台）
+ * - 删除废弃菜单：网关状态（2026-11-26）+ 配置入口拆散的 6 页（2026-11-30 并入智能体配置/配置同步）
  * - 新建的菜单授予「已拥有任一租户子菜单」的角色（侧栏立即可见）
  */
 import { MenuType, Status } from "@/generated/prisma/client";
@@ -17,31 +16,17 @@ export const TENANT_ROOT_PATH = "/admin/tenants";
 export const TENANT_FEATURE_MENUS = [
   {
     name: "智能体配置",
-    path: "/admin/tenants/agents",
-    component: "admin/tenants/agents/page",
-    perms: "tenant:agent:list",
+    path: "/admin/tenants/agent-config",
+    component: "admin/tenants/agent-config/page",
+    perms: "tenant:agentconfig:list",
     orderNum: 6,
   },
   {
-    name: "插件 & 技能",
-    path: "/admin/tenants/extensions",
-    component: "admin/tenants/extensions/page",
-    perms: "tenant:ext:list",
+    name: "配置同步",
+    path: "/admin/tenants/sync",
+    component: "admin/tenants/sync/page",
+    perms: "tenant:agentconfig:list",
     orderNum: 7,
-  },
-  {
-    name: "MCP 管理",
-    path: "/admin/tenants/mcp",
-    component: "admin/tenants/mcp/page",
-    perms: "tenant:mcp:list",
-    orderNum: 8,
-  },
-  {
-    name: "统一策略",
-    path: "/admin/tenants/policy",
-    component: "admin/tenants/policy/page",
-    perms: "tenant:policy:list",
-    orderNum: 9,
   },
 ] as const;
 
@@ -51,14 +36,21 @@ const MENU_RENAMES: Array<{ path: string; name: string; type: MenuType }> = [
   { path: "/admin/tenants/containers", name: "容器列表", type: MenuType.MENU },
 ];
 
-/** 需删除的存量菜单（2026-11-26 菜单收敛：网关状态与容器列表重复，服务器状态已并入工作台） */
-const MENUS_TO_REMOVE = ["/admin/tenants/status"] as const;
+/** 需删除的存量菜单（2026-11-30 配置入口合并：agents/extensions/mcp/policy/models/config 六页并入新两页，旧页面 302 兜底） */
+const MENUS_TO_REMOVE = [
+  "/admin/tenants/status",
+  "/admin/tenants/agents",
+  "/admin/tenants/extensions",
+  "/admin/tenants/mcp",
+  "/admin/tenants/policy",
+  "/admin/tenants/models",
+  "/admin/tenants/config",
+] as const;
 
 export const TENANT_FEATURE_BUTTONS = [
-  { path: "/admin/tenants/agents", name: "保存智能体配置", perms: "tenant:agent:manage" },
-  { path: "/admin/tenants/extensions", name: "插件/技能开关", perms: "tenant:ext:manage" },
-  { path: "/admin/tenants/mcp", name: "编辑 MCP", perms: "tenant:mcp:manage" },
-  { path: "/admin/tenants/policy", name: "保存并下发统一策略", perms: "tenant:policy:manage" },
+  { path: "/admin/tenants/agent-config", name: "保存配置模板", perms: "tenant:agentconfig:manage" },
+  { path: "/admin/tenants/sync", name: "执行同步", perms: "tenant:agentconfig:sync" },
+  { path: "/admin/tenants/sync", name: "配置回滚", perms: "tenant:agentconfig:rollback" },
 ] as const;
 
 let running: Promise<void> | null = null;
@@ -100,14 +92,16 @@ async function doSync() {
     }
   }
 
-  // 2) 删除已废弃菜单（网关状态 + 其按钮子项 + 角色关联）
+  // 2) 删除已废弃菜单（含其按钮子项 + 角色关联；先删子项再删父项，避 sys_menu 自引用 FK）
   for (const p of MENUS_TO_REMOVE) {
     const m = await prisma.sysMenu.findFirst({ where: { path: p } });
     if (!m) continue;
     const children = await prisma.sysMenu.findMany({ where: { parentId: m.id }, select: { id: true } });
-    await prisma.sysRoleMenu.deleteMany({ where: { menuId: { in: [m.id, ...children.map((c) => c.id)] } } });
-    await prisma.sysMenu.deleteMany({ where: { id: { in: [m.id, ...children.map((c) => c.id)] } } });
-    console.log(`[menu-sync] 已删除废弃菜单 ${p}（id=${m.id}）`);
+    const childIds = children.map((c) => c.id);
+    await prisma.sysRoleMenu.deleteMany({ where: { menuId: { in: [m.id, ...childIds] } } });
+    if (childIds.length) await prisma.sysMenu.deleteMany({ where: { id: { in: childIds } } });
+    await prisma.sysMenu.deleteMany({ where: { id: m.id } });
+    console.log(`[menu-sync] 已删除废弃菜单 ${p}（id=${m.id}，含 ${childIds.length} 个按钮子项）`);
   }
 
   const childMenus = await prisma.sysMenu.findMany({
