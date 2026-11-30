@@ -131,6 +131,12 @@ export async function requireGuest() {
   const user = await getCurrentUser();
 
   if (user) {
-    redirect("/admin");
+    // 按角色分流：管理员→管理台；普通用户→自己的聊天实例。
+    // 不能统一 redirect("/admin")：普通用户无管理权限，会在
+    // requirePermission 处再被弹一次，多绕一程。
+    if (user.isAdmin) {
+      redirect("/admin");
+    }
+    redirect(`/api/chat-handoff?tenant=${encodeURIComponent(user.username)}`);
   }
 }

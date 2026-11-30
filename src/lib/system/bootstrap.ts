@@ -1,6 +1,7 @@
 import { DataScopeType, MenuType, Status, type PrismaClient } from "@/generated/prisma/client";
 import { hashPassword } from "@/lib/auth/password";
 import { prisma } from "@/lib/prisma";
+import { TENANT_FEATURE_BUTTONS, TENANT_FEATURE_MENUS } from "./menu-sync";
 
 async function createDefaultMenus(tx: PrismaClient) {
   const dashboard = await tx.sysMenu.create({
@@ -118,6 +119,100 @@ async function createDefaultMenus(tx: PrismaClient) {
     },
   });
 
+  const tenantRoot = await tx.sysMenu.create({
+    data: {
+      name: "容器管理",
+      type: MenuType.DIRECTORY,
+      path: "/admin/tenants",
+      component: "admin/tenants",
+      icon: "server",
+      orderNum: 3,
+      status: Status.ACTIVE,
+    },
+  });
+
+  const tenantContainers = await tx.sysMenu.create({
+    data: {
+      parentId: tenantRoot.id,
+      name: "容器列表",
+      type: MenuType.MENU,
+      path: "/admin/tenants/containers",
+      component: "admin/tenants/containers/page",
+      perms: "tenant:ops:list",
+      orderNum: 1,
+      status: Status.ACTIVE,
+    },
+  });
+
+  const tenantImage = await tx.sysMenu.create({
+    data: {
+      parentId: tenantRoot.id,
+      name: "镜像升级",
+      type: MenuType.MENU,
+      path: "/admin/tenants/image",
+      component: "admin/tenants/image/page",
+      perms: "tenant:image:list",
+      orderNum: 2,
+      status: Status.ACTIVE,
+    },
+  });
+
+  const tenantConfig = await tx.sysMenu.create({
+    data: {
+      parentId: tenantRoot.id,
+      name: "容器配置",
+      type: MenuType.MENU,
+      path: "/admin/tenants/config",
+      component: "admin/tenants/config/page",
+      perms: "tenant:config:list",
+      orderNum: 3,
+      status: Status.ACTIVE,
+    },
+  });
+
+  const tenantLogs = await tx.sysMenu.create({
+    data: {
+      parentId: tenantRoot.id,
+      name: "容器日志",
+      type: MenuType.MENU,
+      path: "/admin/tenants/logs",
+      component: "admin/tenants/logs/page",
+      perms: "tenant:logs:list",
+      orderNum: 4,
+      status: Status.ACTIVE,
+    },
+  });
+
+  const tenantModels = await tx.sysMenu.create({
+    data: {
+      parentId: tenantRoot.id,
+      name: "模型管理",
+      type: MenuType.MENU,
+      path: "/admin/tenants/models",
+      component: "admin/tenants/models/page",
+      perms: "tenant:model:list",
+      orderNum: 5,
+      status: Status.ACTIVE,
+    },
+  });
+
+  const tenantFeatureMenus = [] as number[];
+  for (const m of TENANT_FEATURE_MENUS) {
+    const menu = await tx.sysMenu.create({
+      data: {
+        parentId: tenantRoot.id,
+        name: m.name,
+        type: MenuType.MENU,
+        path: m.path,
+        component: m.component,
+        perms: m.perms,
+        orderNum: m.orderNum,
+        status: Status.ACTIVE,
+      },
+    });
+    tenantFeatureMenus.push(menu.id);
+  }
+
   const buttonConfigs = [
     [userMenu.id, "用户新增", "system:user:create"],
     [userMenu.id, "用户修改", "system:user:update"],
@@ -135,6 +230,13 @@ async function createDefaultMenus(tx: PrismaClient) {
     [operLogMenu.id, "操作日志导出", "log:oper:export"],
     [loginLogMenu.id, "登录日志删除", "log:login:delete"],
     [loginLogMenu.id, "登录日志导出", "log:login:export"],
+    [tenantContainers.id, "容器操作", "tenant:ops:manage"],
+    [tenantImage.id, "镜像升级", "tenant:image:manage"],
+    [tenantConfig.id, "编辑配置", "tenant:config:manage"],
+    [tenantModels.id, "模型编辑与下发", "tenant:model:manage"],
+    [tenantFeatureMenus[0], "保存智能体配置", "tenant:agent:manage"],
+    [tenantFeatureMenus[1], "插件/技能开关", "tenant:ext:manage"],
+    [tenantFeatureMenus[2], "编辑 MCP", "tenant:mcp:manage"],
   ] as const;
 
   const buttonMenus = [] as number[];
@@ -155,7 +257,7 @@ async function createDefaultMenus(tx: PrismaClient) {
     buttonMenus.push(button.id);
   }
 
-  return [dashboard.id, systemRoot.id, userMenu.id, roleMenu.id, menuMenu.id, deptMenu.id, logRoot.id, operLogMenu.id, loginLogMenu.id, ...buttonMenus];
+  return [dashboard.id, systemRoot.id, userMenu.id, roleMenu.id, menuMenu.id, deptMenu.id, logRoot.id, operLogMenu.id, loginLogMenu.id, tenantRoot.id, tenantContainers.id, tenantImage.id, tenantConfig.id, tenantLogs.id, tenantModels.id, ...tenantFeatureMenus, ...buttonMenus];
 }
 
 export async function bootstrapSystem() {

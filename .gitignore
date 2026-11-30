@@ -29,3 +29,7 @@ next-env.d.ts
 # prisma generated
 /src/generated/prisma
 public/ui/
+
+# agentportal 运行时生成物（nginx conf 由 provisioner 自动重写；tenants/ 为租户 state 卷）
+/nginx/
+/tenants/

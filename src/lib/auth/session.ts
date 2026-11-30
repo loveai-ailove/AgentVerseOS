@@ -15,6 +15,8 @@ export async function createSession(params: {
   const token = crypto.randomUUID();
   const expiresAt = new Date(Date.now() + SESSION_MAX_AGE * 1000);
 
+  await prisma.sysUserSession.deleteMany({ where: { expiresAt: { lt: new Date() } } });
+
   await prisma.sysUserSession.create({
     data: {
       userId: params.userId,

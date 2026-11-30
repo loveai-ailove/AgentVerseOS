@@ -1,0 +1,263 @@
+/**
+ * 租户容器共享原语：docker 命令、租户网络分段、健康检查、state 目录定位。
+ *
+ * 从 provision.ts 抽出（2026-11-25，qchat 管理功能搬迁时），供
+ * provision.ts（供给）/ ops.ts（管理操作）/ catalog.ts（目录下发+镜像升级）共用。
+ * 网络拓扑与跨租户隔离说明见 provision.ts 头部注释（2026-11-25 安全修复）。
+ */
+import { spawn } from "node:child_process";
+import path from "node:path";
+import { promises as fs } from "node:fs";
+
+export function run(
+  cmd: string,
+  args: string[],
+  timeoutMs = 60_000,
+): Promise<{ code: number; stdout: string; stderr: string }> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(cmd, args, { stdio: ["ignore", "pipe", "pipe"] });
+    let stdout = "";
+    let stderr = "";
+    const timer = setTimeout(() => {
+      child.kill("SIGKILL");
+      reject(new Error(`${cmd} ${args[0]} timeout after ${timeoutMs}ms`));
+    }, timeoutMs);
+    child.stdout.on("data", (d) => (stdout += d.toString()));
+    child.stderr.on("data", (d) => (stderr += d.toString()));
+    child.on("error", (e) => {
+      clearTimeout(timer);
+      reject(e);
+    });
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      resolve({ code: code ?? -1, stdout: stdout.trim(), stderr: stderr.trim() });
+    });
+  });
+}
+
+/**
+ * 带 stdin 的 shell 执行（catalog 探测脚本等场景）。
+ * 与 run() 同样有超时/输出聚合语义。
+ */
+export function runWithInput(
+  cmd: string,
+  args: string[],
+  input: string,
+  timeoutMs = 60_000,
+): Promise<{ code: number; stdout: string; stderr: string }> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(cmd, args, { stdio: ["pipe", "pipe", "pipe"] });
+    let stdout = "";
+    let stderr = "";
+    let closed = false;
+    const fail = (e: Error) => {
+      if (closed) return;
+      closed = true;
+      clearTimeout(timer);
+      reject(e);
+    };
+    const timer = setTimeout(() => {
+      child.kill("SIGKILL");
+      fail(new Error(`${cmd} ${args[0]} timeout after ${timeoutMs}ms`));
+    }, timeoutMs);
+    child.stdout.on("data", (d) => (stdout += d.toString()));
+    child.stderr.on("data", (d) => (stderr += d.toString()));
+    child.on("error", fail);
+    child.on("close", (code) => {
+      if (closed) return;
+      closed = true;
+      clearTimeout(timer);
+      resolve({ code: code ?? -1, stdout: stdout.trim(), stderr: stderr.trim() });
+    });
+    child.stdin.on("error", () => undefined); // EPIPE：脚本提前 exit 时忽略
+    child.stdin.write(input);
+    child.stdin.end();
+  });
+}
+
+export const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+export function errMsg(e: unknown): string {
+  return e instanceof Error ? e.message : String(e);
+}
+
+export function env(name: string, fallback: string): string {
+  return process.env[name]?.trim() || fallback;
+}
+
+export function envInt(name: string, fallback: number): number {
+  const n = Number.parseInt(process.env[name] ?? "", 10);
+  return Number.isFinite(n) && n > 0 ? n : fallback;
+}
+
+/**
+ * 部署根目录（AGENTPORTAL_HOME）：可放任意位置，默认 = 应用部署目录自身
+ * （AI-Admin-System/），nginx/、scripts/、tenants/ 全部在应用目录内统一管理。其下约定布局：
+ *   <home>/nginx/agentportal.conf             统一入口配置（provisioner 自动生成）
+ *   <home>/scripts/apply-tenant-net-rules.mjs 宿主防火墙规则脚本（随仓库交付）
+ *   <home>/tenants/<用户名>/                  每租户 state 卷（TENANT_STATE_ROOT 可覆盖）
+ * 注意：进程必须从应用目录（AI-Admin-System/）启动，默认值才正确。
+ */
+export const AGENTPORTAL_HOME = env(
+  "AGENTPORTAL_HOME",
+  path.resolve(process.cwd()),
+);
+
+/** 租户 state 卷根目录默认值：<AGENTPORTAL_HOME>/tenants。 */
+export function defaultStateRoot(): string {
+  return path.join(AGENTPORTAL_HOME, "tenants");
+}
+
+// ---------- 网络分段（跨租户隔离）----------
+
+export const PORT_BASE = 18789; // gatewayPort - PORT_BASE = idx（1..111，放进一个 IP 八位组）
+export const TENANT_NET_SPACE = "10.44.0.0/16";
+export const TENANT_GATEWAY_PORT = 18789; // 容器内 gateway 端口（容器 IP 上访问）
+
+export function tenantIdx(port: number): number {
+  return port - PORT_BASE;
+}
+export function tenantNetName(tenantId: string): string {
+  return `oc-net-${tenantId}`;
+}
+export function tenantSubnet(port: number): string {
+  return `10.44.${tenantIdx(port)}.0/24`;
+}
+export function tenantGatewayIp(port: number): string {
+  return `10.44.${tenantIdx(port)}.1`; // 宿主 veth（Docker 自动取网段首地址为网关）
+}
+export function tenantNginxIp(port: number): string {
+  return `10.44.${tenantIdx(port)}.2`; // nginx 在本网的固定 IP
+}
+export function tenantContainerIp(port: number): string {
+  return `10.44.${tenantIdx(port)}.10`; // 租户容器固定 IP
+}
+
+// ---------- 租户地址解析（支持可编辑的容器名/IP，NULL = 派生值）----------
+
+/** 可携带编辑字段的租户记录片段（provision/ops 各调用点通用） */
+export interface TenantNetRef {
+  id: string;
+  gatewayPort: number;
+  containerName?: string | null;
+  containerIp?: string | null;
+}
+
+/** 容器名：未编辑 = oc-<id> */
+export function resolveContainerName(t: TenantNetRef): string {
+  return (t.containerName || `oc-${t.id}`).trim();
+}
+
+/** 容器 IP：未编辑 = 10.44.<idx>.10（由端口派生） */
+export function resolveContainerIp(t: TenantNetRef): string {
+  const ip = (t.containerIp || "").trim();
+  return ip || tenantContainerIp(t.gatewayPort);
+}
+
+/** 由 IPv4 得 /24 网段（10.45.77.15 → 10.45.77.0/24） */
+export function ipToSubnet24(ip: string): string {
+  const m = ip.match(/^(\d+\.\d+\.\d+)\.\d+$/);
+  return m ? `${m[1]}.0/24` : ip;
+}
+
+/** 租户专属网段：自定义 IP 时取其 /24，否则按端口派生 */
+export function resolveSubnet(t: TenantNetRef): string {
+  const ip = (t.containerIp || "").trim();
+  return ip ? ipToSubnet24(ip) : tenantSubnet(t.gatewayPort);
+}
+
+/** nginx 在租户网的固定 IP：取网段 .2（容器 IP 不得占用 .0/.1/.2/.255） */
+export function resolveNginxIp(t: TenantNetRef): string {
+  const sub = resolveSubnet(t);
+  const base = sub.split("/")[0]; // 形如 10.44.2.0
+  return base.replace(/\.\d+$/, ".2");
+}
+
+// ---------- IP 校验（编辑容器 IP 用）----------
+
+export function isValidIPv4(s: string): boolean {
+  const m = s.trim().match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (!m) return false;
+  return m.slice(1).every((o) => { const n = Number(o); return n >= 0 && n <= 255; });
+}
+
+/** 容器 IP 是否可用作租户容器地址（排除网段内保留位与网段外不可控风险） */
+export function validateTenantIp(ip: string, opts?: { allowOutside1044?: boolean }): string | null {
+  const v = ip.trim();
+  if (!isValidIPv4(v)) return "IP 格式不合法（需 a.b.c.d）";
+  const last = Number(v.split(".")[3]);
+  if (last === 0) return "IP 不能是网段地址（末位 0）";
+  if (last === 1) return "末位 1 保留给宿主网关";
+  if (last === 2) return "末位 2 保留给 nginx";
+  if (last === 255) return "IP 不能是广播地址（末位 255）";
+  if (!v.startsWith("10.") && !v.startsWith("172.") && !v.startsWith("192.168.")) {
+    return "仅允许私有网段（10.x / 172.x / 192.168.x）";
+  }
+  return null;
+}
+
+// ---------- 容器 ----------
+
+export async function containerState(name: string): Promise<"running" | "stopped" | "missing"> {
+  const { code, stdout } = await run("docker", ["inspect", "-f", "{{.State.Running}}", name]);
+  if (code !== 0) return "missing";
+  return stdout === "true" ? "running" : "stopped";
+}
+
+/** 容器实际运行镜像（docker inspect），容器不存在时返回 "" */
+export async function containerImage(name: string): Promise<string> {
+  const { code, stdout } = await run("docker", ["inspect", "-f", "{{.Config.Image}}", name]);
+  if (code !== 0) return "";
+  return stdout;
+}
+
+export async function waitForGateway(host: string, port: number, timeoutMs = 120_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    try {
+      const r = await fetch(`http://${host}:${port}/healthz`, {
+        signal: AbortSignal.timeout(3000),
+      });
+      if (r.status === 200) return;
+    } catch {
+      // 未就绪，继续轮询
+    }
+    await sleep(2000);
+  }
+  throw new Error(`gateway :${port} health check timeout (${timeoutMs}ms)`);
+}
+
+/**
+ * 定位租户 state 目录（兼容两种历史布局）：
+ * - 新布局： <stateRoot>/<tid>/openclaw.json（挂载根）
+ * - 旧布局： <stateRoot>/<tid>/state/openclaw.json（POC 时代容器）
+ * 选错目录 = 容器重建后丢数据，所以以 openclaw.json 实际所在为准。
+ * 尚无 openclaw.json（全新租户）→ 返回新布局路径。
+ */
+export async function resolveStateDir(tenantId: string, stateRoot: string): Promise<string> {
+  const base = path.join(stateRoot, tenantId);
+  const nested = path.join(base, "state");
+  try {
+    await fs.access(path.join(nested, "openclaw.json"));
+    return nested;
+  } catch {
+    return base;
+  }
+}
+
+export function stateRootDir(): string {
+  return env("TENANT_STATE_ROOT", defaultStateRoot());
+}
+
+/**
+ * 重建租户容器时的状态锁恢复（旧容器被强杀/docker 清理场景）。
+ * 全新租户无锁 → 输出无 --confirm hash → 跳过。
+ */
+export async function recoverGatewayLock(name: string): Promise<void> {
+  await sleep(5000);
+  const rl = await run("docker", ["exec", name, "openclaw", "gateway", "recover-lock"], 90_000);
+  const m = (rl.stdout + rl.stderr).match(/--confirm ([a-f0-9]{64})/);
+  if (m) {
+    await run("docker", ["exec", name, "openclaw", "gateway", "recover-lock", "--confirm", m[1]], 90_000);
+  }
+}

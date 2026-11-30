@@ -29,6 +29,8 @@ const SENSITIVE_FIELDS = new Set([
   "token",
   "access_token",
   "secret",
+  "api_key",
+  "apikey",
 ]);
 
 /**

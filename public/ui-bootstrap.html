@@ -44,7 +44,9 @@ body{font-family:system-ui,-apple-system,'PingFang SC','Microsoft YaHei',sans-se
     rec.gatewayUrl = gatewayUrl;
     localStorage.setItem(sKey, JSON.stringify(rec));
   } catch (e) { /* localStorage 被禁用时降级：仍可进入，但可能弹确认框 */ }
-  location.replace("/ui/index.html");
+  // 跳 /ui/（不是 /ui/index.html）：确保文档走 nginx 的 SPA 回退 location，
+  // 那里会注入 <base href="/ui/">、base-path 属性和 Portal 退出按钮。
+  location.replace("/ui/");
 })();
 </script>
 </body>

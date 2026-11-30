@@ -1,0 +1,135 @@
+import { NextResponse } from "next/server";
+import { handleApiError } from "@/lib/api";
+import { requireApiPermission } from "@/lib/auth/api-auth";
+import { logOperation } from "@/lib/logger";
+import { OperType } from "@/generated/prisma/client";
+import type { ConfigRestartMode } from "@/lib/tenant/ops";
+import {
+  bulkApply,
+  getPluginConfig,
+  getSkillConfig,
+  listPlugins,
+  listSkills,
+  savePluginConfig,
+  saveSkillConfig,
+  setPluginEnabled,
+  setSkillEnabled,
+  type BulkResult,
+} from "@/lib/tenant/agent-config";
+
+function parseRestart(v: unknown): ConfigRestartMode {
+  if (v === "always") return "always";
+  if (v === "if-running") return "if-running";
+  return "never";
+}
+
+/**
+ * 插件 & 技能统一管理
+ * GET ?tenant=&kind=plugins|skills → { container, running, items }
+ *   容器未运行时返回 { running:false }（UI 引导启动）
+ * GET ?tenant=&kind=&id=&what=config → { config }  读插件/技能额外配置
+ * POST { tenant, kind, id, enabled, restart } → { status }  单租户开关
+ * POST { tenantIds:[...], kind, id, enabled, restart } → { applied, failed }  批量
+ * POST { tenant, kind, id, config, restart } → { status }  保存额外配置（整体替换）
+ */
+export async function GET(request: Request) {
+  try {
+    await requireApiPermission("tenant:ext:list");
+    const params = new URL(request.url).searchParams;
+    const tenant = String(params.get("tenant") || "").trim();
+    const kind = String(params.get("kind") || "plugins").trim();
+    if (!tenant) throw new Error("缺少 tenant 参数");
+    if (params.get("what") === "config") {
+      const id = String(params.get("id") || "").trim();
+      if (!id) throw new Error("缺少 id 参数");
+      const config = kind === "skills" ? await getSkillConfig(tenant, id) : await getPluginConfig(tenant, id);
+      return NextResponse.json({ config });
+    }
+    try {
+      if (kind === "skills") {
+        const d = await listSkills(tenant);
+        return NextResponse.json({ running: true, items: d.skills });
+      }
+      const d = await listPlugins(tenant);
+      return NextResponse.json({ running: true, items: d.plugins });
+    } catch (e) {
+      if ((e as Error).message === "CONTAINER_NOT_RUNNING") {
+        return NextResponse.json({ running: false, items: [] });
+      }
+      throw e;
+    }
+  } catch (e) {
+    return handleApiError(e, "加载清单失败");
+  }
+}
+
+export async function POST(request: Request) {
+  const t0 = Date.now();
+  try {
+    await requireApiPermission("tenant:ext:manage");
+    const body = (await request.json().catch(() => ({}))) as {
+      tenant?: string;
+      tenantIds?: string[];
+      kind?: "plugins" | "skills";
+      id?: string;
+      enabled?: boolean;
+      restart?: ConfigRestartMode;
+      config?: Record<string, unknown> | null;
+    };
+    const kind = body.kind === "skills" ? "skills" : "plugins";
+    const id = String(body.id || "").trim();
+    const restart = parseRestart(body.restart);
+
+    // 保存额外配置（整体替换；config 字段存在才处理，区别于开关）
+    if (body.config !== undefined) {
+      if (!id) throw new Error("缺少 id");
+      const tenant = String(body.tenant || "").trim();
+      if (!tenant) throw new Error("缺少 tenant");
+      const status =
+        kind === "skills"
+          ? await saveSkillConfig(tenant, id, body.config, restart)
+          : await savePluginConfig(tenant, id, body.config, restart);
+      await logOperation({
+        module: "租户管理",
+        operType: OperType.UPDATE,
+        description: `保存${kind === "skills" ? "技能" : "插件"}配置 ${tenant}:${id}`,
+        request,
+        costTime: Date.now() - t0,
+      });
+      return NextResponse.json({ status });
+    }
+
+    const enabled = body.enabled === true;
+    if (!id) throw new Error("缺少 id");
+
+    const one = (tid: string) =>
+      kind === "skills"
+        ? setSkillEnabled(tid, id, enabled, restart)
+        : setPluginEnabled(tid, id, enabled, restart);
+
+    let result: { status?: string } | BulkResult;
+    if (Array.isArray(body.tenantIds) && body.tenantIds.length) {
+      result = await bulkApply(
+        body.tenantIds.map((s) => String(s).trim()).filter(Boolean),
+        one,
+      );
+    } else {
+      const tenant = String(body.tenant || "").trim();
+      if (!tenant) throw new Error("缺少 tenant");
+      result = { status: await one(tenant) };
+    }
+
+    await logOperation({
+      module: "租户管理",
+      operType: OperType.UPDATE,
+      description: `插件/技能 ${kind}:${id} → ${enabled ? "启用" : "禁用"}（${
+        "applied" in result ? `批量 ${result.applied.length} 个` : String(body.tenant)
+      }）`,
+      request,
+      costTime: Date.now() - t0,
+    });
+    return NextResponse.json(result);
+  } catch (e) {
+    return handleApiError(e, "保存失败");
+  }
+}

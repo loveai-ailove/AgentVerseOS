@@ -1,5 +1,6 @@
 import { prisma } from "@/lib/prisma";
 import { requirePermission } from "@/lib/auth/permission";
+import { WorkbenchOverview } from "@/components/tenant/WorkbenchOverview";
 
 export default async function AdminDashboardPage() {
   await requirePermission("system:dashboard:view");
@@ -31,6 +32,11 @@ export default async function AdminDashboardPage() {
             <div className="mt-3 text-3xl font-semibold text-gray-900">{card.value}</div>
           </div>
         ))}
+      </div>
+
+      <div>
+        <h2 className="mb-3 text-lg font-semibold text-gray-800">服务器状态</h2>
+        <WorkbenchOverview />
       </div>
     </div>
   );

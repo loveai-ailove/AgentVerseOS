@@ -6,8 +6,10 @@ import SlideCaptcha from "./SlideCaptcha";
 
 export function LoginForm({ canBootstrap }: { canBootstrap: boolean }) {
   const router = useRouter();
+  const [mode, setMode] = useState<"login" | "register">("login");
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
+  const [confirm, setConfirm] = useState("");
   const [error, setError] = useState("");
   const [hint, setHint] = useState("");
   const [loading, setLoading] = useState(false);
@@ -36,6 +38,11 @@ export function LoginForm({ canBootstrap }: { canBootstrap: boolean }) {
     setError("");
     setHint("");
 
+    if (mode === "register" && password !== confirm) {
+      setError("两次输入的密码不一致");
+      return;
+    }
+
     if (captchaOffsetX === null) {
       setError("请先完成验证码验证");
       return;
@@ -50,15 +57,15 @@ export function LoginForm({ canBootstrap }: { canBootstrap: boolean }) {
     setCaptchaOffsetX(null);
 
     try {
-      const response = await fetch("/api/auth/login", {
+      const endpoint = mode === "register" ? "/api/auth/register" : "/api/auth/login";
+      const payload =
+        mode === "register"
+          ? { username, password, captchaId, captchaOffsetX }
+          : { username, password, captchaId, captchaOffsetX };
+      const response = await fetch(endpoint, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          username,
-          password,
-          captchaId,
-          captchaOffsetX,
-        }),
+        body: JSON.stringify(payload),
       });
 
       const data = await response.json();
@@ -69,7 +76,7 @@ export function LoginForm({ canBootstrap }: { canBootstrap: boolean }) {
         } else {
           setCaptchaRefreshNonce((current) => current + 1);
         }
-        throw new Error(data.error || "登录失败");
+        throw new Error(data.error || (mode === "register" ? "注册失败" : "登录失败"));
       }
 
       setCaptchaStatus("success");
@@ -82,10 +89,21 @@ export function LoginForm({ canBootstrap }: { canBootstrap: boolean }) {
       window.location.assign(target);
       router.refresh();
     } catch (caughtError) {
-      setError(caughtError instanceof Error ? caughtError.message : "登录失败");
+      setError(caughtError instanceof Error ? caughtError.message : (mode === "register" ? "注册失败" : "登录失败"));
     } finally {
       setLoading(false);
     }
+  }
+
+  function switchMode(next: "login" | "register") {
+    if (next === mode) return;
+    setMode(next);
+    setError("");
+    setConfirm("");
+    // 切换表单重新生成验证码，避免旧验证码状态串用
+    setCaptchaOffsetX(null);
+    setCaptchaStatus("idle");
+    setCaptchaRefreshNonce((current) => current + 1);
   }
 
   async function handleBootstrap() {
@@ -114,8 +132,10 @@ export function LoginForm({ canBootstrap }: { canBootstrap: boolean }) {
   return (
     <div className="w-full max-w-md rounded-2xl bg-white p-8 shadow-lg">
       <div className="mb-8 text-center">
-        <h1 className="text-3xl font-bold text-gray-900">管理平台登录</h1>
-        <p className="mt-2 text-sm text-gray-500">(1.0版)</p>
+        <h1 className="text-3xl font-bold text-gray-900">{mode === "register" ? "创建账号" : "管理平台登录"}</h1>
+        <p className="mt-2 text-sm text-gray-500">
+          {mode === "register" ? "注册后自动开通您的专属 AI 助手" : "(1.0版)"}
+        </p>
       </div>
 
       <form className="space-y-4" onSubmit={handleSubmit}>
@@ -139,9 +159,22 @@ export function LoginForm({ canBootstrap }: { canBootstrap: boolean }) {
             className="w-full rounded-lg border border-gray-300 px-3 py-2 outline-none ring-blue-500 focus:ring-2"
             value={password}
             onChange={(event) => setPassword(event.target.value)}
-            placeholder="请输入密码"
+            placeholder={mode === "register" ? "至少 8 位" : "请输入密码"}
           />
         </div>
+
+        {mode === "register" ? (
+          <div>
+            <label className="mb-1 block text-sm font-medium text-gray-700">确认密码</label>
+            <input
+              type="password"
+              className="w-full rounded-lg border border-gray-300 px-3 py-2 outline-none ring-blue-500 focus:ring-2"
+              value={confirm}
+              onChange={(event) => setConfirm(event.target.value)}
+              placeholder="再次输入密码"
+            />
+          </div>
+        ) : null}
 
         {/* 滑动验证码 */}
         <div className="mb-2">
@@ -158,9 +191,27 @@ export function LoginForm({ canBootstrap }: { canBootstrap: boolean }) {
           disabled={loading || captchaOffsetX === null}
           className="w-full rounded-lg bg-blue-600 px-4 py-2.5 font-medium text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-60"
         >
-          {loading ? "登录中..." : "登录"}
+          {loading ? (mode === "register" ? "注册中..." : "登录中...") : mode === "register" ? "注册并使用" : "登录"}
         </button>
       </form>
+
+      <div className="mt-4 text-center text-sm text-gray-500">
+        {mode === "register" ? (
+          <>
+            已有账号？{" "}
+            <button type="button" onClick={() => switchMode("login")} className="text-blue-600 hover:underline">
+              返回登录
+            </button>
+          </>
+        ) : (
+          <>
+            没有账号？{" "}
+            <button type="button" onClick={() => switchMode("register")} className="text-blue-600 hover:underline">
+              立即注册
+            </button>
+          </>
+        )}
+      </div>
 
       {canBootstrap ? (
         <div className="mt-6 rounded-xl border border-dashed border-blue-200 bg-blue-50 p-4">

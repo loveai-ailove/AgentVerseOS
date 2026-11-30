@@ -85,6 +85,70 @@ model SysMenu {
   @@map("sys_menu")
 }
 
+// 每用户 OpenClaw 租户（独立容器实例）：注册/登录时自动开通
+model Tenant {
+  id            String   @id // 与 username 相同
+  label         String   @db.VarChar(191)
+  gatewayPort   Int      @map("gateway_port")
+  token         String   @db.VarChar(191)
+  secret        String   @db.VarChar(191)
+  status        String   @default("ACTIVE") @db.VarChar(32)
+  containerName String?  @map("container_name") @db.VarChar(191) // NULL = 派生 oc-<id>
+  containerIp   String?  @map("container_ip") @db.VarChar(64) // NULL = 派生 10.44.<idx>.10（idx 由 gatewayPort 决定）
+  createdAt     DateTime @default(now()) @map("created_at")
+  updatedAt     DateTime @updatedAt @map("updated_at")
+
+  @@map("sys_tenant")
+}
+
+// 平台模型目录（管理后台维护；租户供给时写入 openclaw.json，也可随时下发到全部租户）
+// id 为完整模型标识 provider/modelId（如 szr/Qwen3.8），与租户 openclaw.json 的 models.providers 对应
+model OcModel {
+  id          String   @id @db.VarChar(191) // provider/modelId
+  providerId  String   @map("provider_id") @db.VarChar(64)
+  modelId     String   @map("model_id") @db.VarChar(128)
+  baseUrl     String   @map("base_url") @db.VarChar(255)
+  apiKey      String   @map("api_key") @db.VarChar(255)
+  api         String   @default("openai-completions") @db.VarChar(32)
+  displayName String   @map("display_name") @db.VarChar(128)
+  ctx         Int?
+  enabled     Boolean  @default(true)
+  isDefault   Boolean  @default(false) @map("is_default") // 平台默认主模型（全局唯一）；下发时写入容器 agents.defaults.model.primary
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  @@map("oc_model")
+}
+
+// 平台键值设置（active_image = 当前生效的租户容器镜像等）
+model OcSetting {
+  key       String   @id @db.VarChar(64)
+  value     String   @db.VarChar(512)
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@map("oc_setting")
+}
+
+// 统一策略（2026-11-27：管理端"所有租户"保存的唯一真相源）
+// payload = UnifiedPolicy JSON（工具策略/联网/插件开关/技能开关/MCP），hash 用于各租户一致性比对
+model OcUnifiedPolicy {
+  id        String   @id @db.VarChar(64) // 固定 "global"
+  payload   Json
+  hash      String   @db.VarChar(64)
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@map("oc_unified_policy")
+}
+
+// 统一策略下发记录（每租户一行；hash == 全局 hash 即"已同步"，否则"不一致"）
+model OcTenantPolicySync {
+  tenantId  String   @id @map("tenant_id") @db.VarChar(191)
+  hash      String   @db.VarChar(64)
+  appliedAt DateTime @default(now()) @map("applied_at")
+
+  @@map("oc_tenant_policy_sync")
+}
+
 model SysUser {
   id          Int              @id @default(autoincrement())
   username    String           @unique
