@@ -6,6 +6,7 @@ import { logOperation } from "@/lib/logger";
 import { OperType } from "@/generated/prisma/client";
 import { tenantConfigGet, tenantConfigMergeSet } from "@/lib/tenant/ops";
 import { bulkApply } from "@/lib/tenant/agent-config";
+import { checkNoPlaintextModelKey } from "@/lib/tenant/catalog";
 import {
   TEMPLATE_TENANT_ID,
   getTemplateConfig,
@@ -47,6 +48,9 @@ export async function POST(request: Request) {
       note?: string;
     };
     if (!body.config || typeof body.config !== "object") throw new Error("缺少 config");
+    // 模型密钥只能以 env 引用形式落配置（明文由「模型配置」页维护，容器创建时注入）
+    const keyErr = checkNoPlaintextModelKey(body.config);
+    if (keyErr) throw new Error(keyErr);
 
     // 「所有租户」= 模板修改模式：整体替换模板 openclaw 树（仅管控字段）
     if (String(body.tenant || "").trim() === TEMPLATE_TENANT_ID) {

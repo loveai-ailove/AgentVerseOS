@@ -236,13 +236,15 @@ async function buildTenantModelConfig(): Promise<{ models: Record<string, unknow
   }
   const provider = env("TENANT_MODEL_PROVIDER", "szr");
   const modelId = env("TENANT_MODEL_ID", "Qwen3.8");
+  const { providerEnvRef } = await import("./catalog");
   return {
     models: {
       mode: "merge",
       providers: {
         [provider]: {
           baseUrl: env("TENANT_MODEL_BASE_URL", ""),
-          apiKey: env("TENANT_MODEL_API_KEY", ""),
+          // 同目录链路：配置只留 env 引用，密钥由 createContainer 经 docker run -e 注入
+          apiKey: providerEnvRef(provider),
           api: "openai-completions",
           timeoutSeconds: 300,
           models: [
@@ -393,6 +395,8 @@ async function createContainer(tenant: TenantRecord): Promise<void> {
       "--network", tenantNetName(tenantId),
       "--ip", containerIp,
       "-v", `${stateDir}:/home/node/.openclaw`,
+      // 模型密钥只经 env 注入，不落配置文件（2026-11-30）
+      ...(await (await import("./catalog")).providerEnvArgs()),
       image,
     ],
     180_000, // 首次可能拉镜像，放宽超时
@@ -874,8 +878,14 @@ export async function ensureTenantFor(username: string): Promise<ProvisionState>
       const name = resolveContainerName(existing);
       const state = await containerState(name);
       if (state === "stopped") {
-        const r = await run("docker", ["start", name], 30_000);
-        if (r.code !== 0) throw new Error(`docker start failed: ${r.stderr.slice(-300)}`);
+        // 密钥安全改造前创建的容器没有模型密钥环境变量：docker start 补不了，必须重建注入
+        const { containerHasProviderEnv } = await import("./catalog");
+        if (await containerHasProviderEnv(name)) {
+          const r = await run("docker", ["start", name], 30_000);
+          if (r.code !== 0) throw new Error(`docker start failed: ${r.stderr.slice(-300)}`);
+        } else {
+          await createContainer(existing);
+        }
       } else if (state === "missing") {
         await createContainer(existing);
       } else {

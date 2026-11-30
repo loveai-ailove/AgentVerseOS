@@ -224,7 +224,7 @@ export async function waitForGateway(host: string, port: number, timeoutMs = 120
     }
     await sleep(2000);
   }
-  throw new Error(`gateway :${port} health check timeout (${timeoutMs}ms)`);
+  throw new Error(`gateway ${host}:${port} health check timeout (${timeoutMs}ms)`);
 }
 
 /**

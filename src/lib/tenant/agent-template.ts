@@ -34,6 +34,7 @@ import { loadTenantConfig, saveTenantConfig, type ConfigRestartMode } from "./op
 import { getToolPolicy } from "./tool-catalog";
 import type { AgentSettingsInput, McpServerInput } from "./agent-config";
 import { normalizeMcpServers } from "./agent-config";
+import { checkNoPlaintextModelKey } from "./catalog";
 
 const log = (...a: unknown[]) => console.log("[agent-template]", ...a);
 
@@ -185,6 +186,9 @@ export function validateTemplateFiles(files: unknown): string[] {
     for (const k of Object.keys(oc)) {
       if (!knownTop.has(k)) errs.push(`openclaw.${k} 不是管控字段（模板只允许管控路径）`);
     }
+    // 模型密钥不得明文入模板（模板 JSON 会随版本历史长期留存）
+    const keyErr = checkNoPlaintextModelKey(oc);
+    if (keyErr) errs.push(keyErr);
   }
   const personas = f.personas;
   if (personas != null) {

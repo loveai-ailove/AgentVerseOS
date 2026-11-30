@@ -124,7 +124,14 @@ export async function deleteModel(id: string): Promise<void> {
   log("模型已删除", id);
 }
 
-/** 启用的模型目录 → models.providers（按 provider 分组）；目录为空返回 null */
+/**
+ * 启用的模型目录 → models.providers（按 provider 分组）；目录为空返回 null。
+ *
+ * 2026-11-30 密钥安全改造：apiKey 不再写明文，而是 OpenClaw 原生 SecretRef 的 env
+ * 模板形式 "${OC_MODEL_<PROVIDER>}"（2026.11.5 实测：parseSecretRef →
+ * parseEnvTemplateSecretRef 支持）；真实密钥仅在创建容器时经 docker run -e 注入
+ * （providerEnvArgs）。models.providers 属模板管控路径，引用形式随模板下发无副作用。
+ */
 export async function buildProvidersFromCatalog(): Promise<{
   mode: string;
   providers: Record<string, unknown>;
@@ -135,7 +142,7 @@ export async function buildProvidersFromCatalog(): Promise<{
   for (const m of models) {
     let p = providers[m.providerId] as Record<string, unknown> | undefined;
     if (!p) {
-      p = { baseUrl: m.baseUrl, apiKey: m.apiKey, api: m.api, timeoutSeconds: 300, models: [] };
+      p = { baseUrl: m.baseUrl, apiKey: providerEnvRef(m.providerId), api: m.api, timeoutSeconds: 300, models: [] };
       providers[m.providerId] = p;
     }
     const list = p.models as Array<Record<string, unknown>>;
@@ -200,6 +207,95 @@ export async function testModelConnection(input: {
   }
 }
 
+// ---------- 模型密钥环境变量（2026-11-30） ----------
+
+/** providerId → 容器环境变量名：OC_MODEL_<PROVIDER>，非字母数字一律转 _ */
+export function providerEnvVarName(providerId: string): string {
+  return `OC_MODEL_${providerId.toUpperCase().replace(/[^A-Z0-9]/g, "_")}`;
+}
+
+/** 配置文件里 apiKey 的写法："${OC_MODEL_<PROVIDER>}"（OpenClaw env 模板 SecretRef） */
+export function providerEnvRef(providerId: string): string {
+  return `\${${providerEnvVarName(providerId)}}`;
+}
+
+/**
+ * 启用模型涉及的 provider → 容器需注入的环境变量 [名称, 值]（同 provider 取目录首条）。
+ * 目录为空时回退 env 单模型（与 provision.ts buildTenantModelConfig 的回退一致）。
+ * 注意：值即明文密钥，只能用于 docker run -e，绝不能写配置/日志。
+ */
+export async function providerEnvList(): Promise<Array<[string, string]>> {
+  const rows = await prisma.ocModel.findMany({
+    where: { enabled: true },
+    orderBy: { createdAt: "asc" },
+    select: { providerId: true, apiKey: true },
+  });
+  const map = new Map<string, string>();
+  for (const r of rows) if (!map.has(r.providerId)) map.set(r.providerId, r.apiKey);
+  if (!map.size) {
+    const apiKey = env("TENANT_MODEL_API_KEY", "");
+    if (apiKey) map.set(env("TENANT_MODEL_PROVIDER", "szr"), apiKey);
+  }
+  const list: Array<[string, string]> = [];
+  const seen = new Map<string, string>();
+  for (const [providerId, apiKey] of map) {
+    const name = providerEnvVarName(providerId);
+    const dup = seen.get(name);
+    if (dup) throw new Error(`provider「${dup}」与「${providerId}」的环境变量名冲突：${name}`);
+    seen.set(name, providerId);
+    list.push([name, apiKey]);
+  }
+  return list;
+}
+
+/** docker run 参数：-e NAME=VALUE ...（创建/重建租户容器时注入模型密钥） */
+export async function providerEnvArgs(): Promise<string[]> {
+  return (await providerEnvList()).flatMap(([k, v]) => ["-e", `${k}=${v}`]);
+}
+
+/** 容器当前 env 是否已含全部模型密钥变量（决定 restart 即可，还是必须重建注入） */
+export async function containerHasProviderEnv(name: string): Promise<boolean> {
+  const need = (await providerEnvList()).map(([k]) => k);
+  if (!need.length) return true;
+  const { code, stdout } = await run(
+    "docker",
+    ["inspect", "-f", "{{range .Config.Env}}{{println .}}{{end}}", name],
+    30_000,
+  );
+  if (code !== 0) return false;
+  const have = new Set(stdout.split("\n").map((l) => l.split("=")[0]));
+  return need.every((k) => have.has(k));
+}
+
+/**
+ * models.providers.<id>.apiKey 是否已是密钥引用（"${OC_MODEL_...}" 模板 / SecretRef 对象）。
+ * 用于拦截明文密钥再次写进配置/模板。
+ */
+export function isModelKeyRef(v: unknown): boolean {
+  if (typeof v === "string") return /^\$\{[A-Za-z_][A-Za-z0-9_]*\}$/.test(v.trim()) || v.startsWith("secretref-env:");
+  if (v != null && typeof v === "object" && !Array.isArray(v)) {
+    const src = (v as Record<string, unknown>).source;
+    return src === "env" || src === "exec" || src === "file" || src === "store";
+  }
+  return v == null || v === ""; // 无 apiKey（本地 provider 等）视为合法
+}
+
+/** 校验 openclaw 配置树（整树或管控字段集）的 providers 段不含明文密钥；返回错误文案，null = 通过 */
+export function checkNoPlaintextModelKey(openclaw: unknown): string | null {
+  const root = openclaw as Record<string, unknown> | null;
+  const models = root?.models as Record<string, unknown> | undefined;
+  const providers = models?.providers as Record<string, unknown> | undefined;
+  if (!providers || typeof providers !== "object") return null;
+  for (const [id, p] of Object.entries(providers)) {
+    if (p == null || typeof p !== "object") continue;
+    const apiKey = (p as Record<string, unknown>).apiKey;
+    if (!isModelKeyRef(apiKey)) {
+      return `models.providers.${id}.apiKey 不能是明文密钥，请填环境变量引用 "${providerEnvRef(id)}"（密钥在「模型配置」页维护，创建容器时自动注入）`;
+    }
+  }
+  return null;
+}
+
 // ---------- 目录下发 ----------
 
 /**
@@ -237,9 +333,15 @@ export async function applyModelsToTenant(tenantId: string, restart = true): Pro
   await run("chown", ["-R", "1000:1000", stateDir], 30_000).catch(() => undefined);
 
   if (restart) {
-    const state = await run("docker", ["inspect", "-f", "{{.State.Running}}", resolveContainerName(tenant)]);
+    const name = resolveContainerName(tenant);
+    const state = await run("docker", ["inspect", "-f", "{{.State.Running}}", name]);
     if (state.code === 0) {
-      await run("docker", ["restart", resolveContainerName(tenant)], 90_000);
+      // apiKey 是 env 引用：docker restart 补不了环境变量，容器缺变量时必须重建注入
+      if (!(await containerHasProviderEnv(name))) {
+        await rebuildTenantImage(tenantId, await activeImage());
+        return "applied+recreated（已注入模型密钥环境变量）";
+      }
+      await run("docker", ["restart", name], 90_000);
       await waitForGateway(resolveContainerIp(tenant), 18789, 120_000);
       return "applied+restarted";
     }
@@ -323,6 +425,8 @@ export async function rebuildTenantImage(tenantId: string, image: string): Promi
       "--network", tenantNetName(tenantId),
       "--ip", resolveContainerIp(tenant),
       "-v", `${stateDir}:/home/node/.openclaw`,
+      // 模型密钥只经 env 注入，不落配置文件（2026-11-30）
+      ...(await providerEnvArgs()),
       image,
     ],
     180_000, // 首次可能拉镜像，放宽超时
