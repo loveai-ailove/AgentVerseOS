@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { adminFetch } from "@/lib/tenant/api-client";
-import { ALL_TENANTS, TenantSelector, templateTenant, type TenantOpt } from "./TenantSelector";
+import { ALL_TENANTS, templateTenant, type TenantOpt } from "./TenantSelector";
 
 interface McpServer {
   enabled: boolean;
@@ -39,10 +39,9 @@ function kvText(rec?: Record<string, string>): string {
     .join("\n");
 }
 
-export function TenantMcpManager() {
+/** 当前模式由「智能体配置」页头选择器统一控制：ALL_TENANTS=模板修改模式，否则为具体租户 */
+export function TenantMcpManager({ tenant }: { tenant: string }) {
   const [tenants, setTenants] = useState<TenantOpt[]>([]);
-  // 2026-11-27：默认「所有租户」（保存 = 统一策略同步全部容器）
-  const [tenant, setTenant] = useState<string>(ALL_TENANTS);
   const [servers, setServers] = useState<Record<string, McpServer>>({});
   const [editing, setEditing] = useState<string | null>(null); // 名称或 "__new__"
   const [draft, setDraft] = useState<McpServer>(emptyServer());
@@ -235,8 +234,6 @@ export function TenantMcpManager() {
       {msg && <div className="rounded-lg bg-emerald-50 px-4 py-2 text-sm text-emerald-700">{msg}</div>}
 
       <div className="flex flex-wrap items-center gap-3">
-        <label className="text-sm font-medium text-gray-700">租户</label>
-        <TenantSelector tenants={tenants} value={tenant} onChange={setTenant} />
         <button
           disabled={loading || !effTenant}
           onClick={() => load(effTenant)}

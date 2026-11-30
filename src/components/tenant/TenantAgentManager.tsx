@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { adminFetch } from "@/lib/tenant/api-client";
-import { ALL_TENANTS, TenantSelector, type TenantOpt } from "./TenantSelector";
+import { ALL_TENANTS, type TenantOpt } from "./TenantSelector";
 
 interface ModelOpt {
   providerId: string;
@@ -29,10 +29,9 @@ const RESTART_OPTS: Array<{ v: Restart; label: string }> = [
   { v: "always", label: "强制重启" },
 ];
 
-export function TenantAgentManager() {
+/** 当前模式由「智能体配置」页头选择器统一控制：ALL_TENANTS=模板修改模式，否则为具体租户 */
+export function TenantAgentManager({ tenant }: { tenant: string }) {
   const [tenants, setTenants] = useState<TenantOpt[]>([]);
-  // 2026-11-27：默认「所有租户」（保存=同步所有容器）
-  const [tenant, setTenant] = useState<string>(ALL_TENANTS);
   const [models, setModels] = useState<ModelOpt[]>([]);
   const [tab, setTab] = useState<"persona" | "identity">("persona");
 
@@ -134,8 +133,6 @@ export function TenantAgentManager() {
       {msg && <div className="rounded-lg bg-emerald-50 px-4 py-2 text-sm text-emerald-700">{msg}</div>}
 
       <div className="flex flex-wrap items-center gap-3">
-        <label className="text-sm font-medium text-gray-700">租户</label>
-        <TenantSelector tenants={tenants} value={tenant} onChange={setTenant} />
         <button
           disabled={loading || !tenant}
           onClick={() => load()}

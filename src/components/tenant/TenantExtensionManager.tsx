@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Modal } from "@/components/ui/Modal";
 import { adminFetch } from "@/lib/tenant/api-client";
-import { ALL_TENANTS, TenantSelector, templateTenant, type TenantOpt } from "./TenantSelector";
+import { ALL_TENANTS, templateTenant, type TenantOpt } from "./TenantSelector";
 import { TenantToolsPanel } from "./TenantToolsPanel";
 
 interface Item {
@@ -33,10 +33,9 @@ const PAGE_SIZE = 10;
 type Kind = "tools" | "plugins" | "skills";
 type View = "installed" | "hub";
 
-export function TenantExtensionManager() {
+/** 当前模式由「智能体配置」页头选择器统一控制：ALL_TENANTS=模板修改模式，否则为具体租户 */
+export function TenantExtensionManager({ tenant }: { tenant: string }) {
   const [tenants, setTenants] = useState<TenantOpt[]>([]);
-  // 2026-11-30：「所有租户」= 模板修改模式（开关写入出厂模板，下发在「配置同步」页）
-  const [tenant, setTenant] = useState<string>(ALL_TENANTS);
   const [kind, setKind] = useState<Kind>("tools");
   const [view, setView] = useState<View>("installed");
   const [policyMap, setPolicyMap] = useState<Record<string, boolean>>({}); // 「所有租户」模式：当前 kind 的开关状态（读自模板）
@@ -389,8 +388,6 @@ export function TenantExtensionManager() {
       {msg && <div className="rounded-lg bg-emerald-50 px-4 py-2 text-sm text-emerald-700">{msg}</div>}
 
       <div className="flex flex-wrap items-center gap-3">
-        <label className="text-sm font-medium text-gray-700">租户</label>
-        <TenantSelector tenants={tenants} value={tenant} onChange={setTenant} />
         <div className="flex overflow-hidden rounded-lg border border-gray-200">
           {(["tools", "plugins", "skills"] as const).map((k) => (
             <button

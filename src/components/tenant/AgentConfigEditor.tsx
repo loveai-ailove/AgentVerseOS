@@ -7,6 +7,7 @@ import { TenantExtensionManager } from "./TenantExtensionManager";
 import { TenantMcpManager } from "./TenantMcpManager";
 import { TenantAgentManager } from "./TenantAgentManager";
 import { TenantConfigManager } from "./TenantConfigManager";
+import { ALL_TENANTS, TenantSelector, type TenantOpt } from "./TenantSelector";
 
 type Tab = "models" | "extensions" | "mcp" | "agents" | "config";
 
@@ -32,7 +33,8 @@ interface TemplateData {
 
 /**
  * 智能体配置（2026-11-30 定稿形态）
- * 头部：出厂模板信息栏（当前版本/时间/创建人/hash）。
+ * 头部：出厂模板信息栏（当前版本/时间/创建人/hash）+ 模式选择器（所有租户=模板修改模式 /
+ * 具体租户=个人配置模式），选择器统一放在页头，对下方所有 Tab 生效。
  * Tab：原 模型/插件技能/MCP/智能体/容器配置 五个功能表单原样收编——
  * 选「所有租户」= 模板修改模式（表单读写直接映射出厂模板，保存落库新版本，
  * 不碰容器）；选具体租户 = 直改该租户个人配置（原功能不变）。
@@ -42,6 +44,16 @@ export function AgentConfigEditor() {
   const [tab, setTab] = useState<Tab>("models");
   const [data, setData] = useState<TemplateData | null>(null);
   const [tplErr, setTplErr] = useState("");
+  const [tenants, setTenants] = useState<TenantOpt[]>([]);
+  // 模式选择（页头统一）：「所有租户」= 模板修改模式；具体租户 = 个人配置模式
+  const [tenant, setTenant] = useState<string>(ALL_TENANTS);
+  const isAll = tenant === ALL_TENANTS;
+
+  useEffect(() => {
+    adminFetch<{ tenants: TenantOpt[] }>("/api/admin/tenants")
+      .then((d) => setTenants(d.tenants))
+      .catch((e) => setTplErr((e as Error).message));
+  }, []);
 
   const loadTemplate = useCallback(async () => {
     setTplErr("");
@@ -72,7 +84,9 @@ export function AgentConfigEditor() {
                 : "模板尚未建立（功能表单在「所有租户」模式下首次保存时自动播种基线）"}
           </p>
           <p className="mt-0.5 text-xs text-gray-400">
-            选「所有租户」= 模板修改模式（保存写入出厂模板新版本，不碰容器）；选具体租户 = 直改该租户个人配置。
+            {isAll
+              ? "模板修改模式：下方各表单读写出厂模板，保存写入模板新版本（不碰容器），到「配置同步」页统一下发。"
+              : `个人配置模式：${tenant}，下方各表单直改该租户自己的配置。`}
           </p>
         </div>
         <button
@@ -81,6 +95,13 @@ export function AgentConfigEditor() {
         >
           刷新模板信息
         </button>
+      </div>
+
+      {/* 模式选择器：对所有 Tab 生效 */}
+      <div className="flex flex-wrap items-center gap-3 rounded-2xl bg-white p-4 shadow-sm ring-1 ring-gray-100">
+        <label className="text-sm font-medium text-gray-700">配置对象</label>
+        <TenantSelector tenants={tenants} value={tenant} onChange={setTenant} />
+        <span className="text-xs text-gray-400">切换后下方表单自动重新加载</span>
       </div>
 
       <div className="flex flex-wrap items-center gap-1 rounded-xl bg-gray-100 p-1 text-sm">
@@ -98,13 +119,13 @@ export function AgentConfigEditor() {
       </div>
 
       {tab === "models" && <TenantModelManager />}
-      {tab === "extensions" && <TenantExtensionManager />}
-      {tab === "mcp" && <TenantMcpManager />}
-      {tab === "agents" && <TenantAgentManager />}
-      {tab === "config" && <TenantConfigManager />}
+      {tab === "extensions" && <TenantExtensionManager tenant={tenant} />}
+      {tab === "mcp" && <TenantMcpManager tenant={tenant} />}
+      {tab === "agents" && <TenantAgentManager tenant={tenant} />}
+      {tab === "config" && <TenantConfigManager tenant={tenant} />}
 
       <p className="text-xs text-gray-400">
-        「所有租户」（模板模式）保存的修改会成为统一模板配置，到「配置同步」页统一下发到全部租户；模型配置页为平台目录（天然全局）。
+        页头选择器决定下方所有表单的读写对象；模型配置页为平台目录（天然全局），不受选择器影响。
       </p>
     </div>
   );

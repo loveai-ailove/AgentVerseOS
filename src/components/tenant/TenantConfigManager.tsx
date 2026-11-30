@@ -2,12 +2,11 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { adminFetch } from "@/lib/tenant/api-client";
-import { ALL_TENANTS, TenantSelector, type TenantOpt } from "./TenantSelector";
+import { ALL_TENANTS, type TenantOpt } from "./TenantSelector";
 
-export function TenantConfigManager() {
+/** 当前模式由「智能体配置」页头选择器统一控制：ALL_TENANTS=模板修改模式，否则为具体租户 */
+export function TenantConfigManager({ tenant }: { tenant: string }) {
   const [tenants, setTenants] = useState<TenantOpt[]>([]);
-  // 2026-11-30：「所有租户」= 模板修改模式（保存 = 整体写入出厂模板新版本）
-  const [tenant, setTenant] = useState<string>(ALL_TENANTS);
   const [raw, setRaw] = useState("");
   const [path, setPath] = useState("");
   const [loading, setLoading] = useState(false);
@@ -125,8 +124,6 @@ export function TenantConfigManager() {
       {msg && <div className="rounded-lg bg-emerald-50 px-4 py-2 text-sm text-emerald-700">{msg}</div>}
 
       <div className="flex flex-wrap items-center gap-3">
-        <label className="text-sm font-medium text-gray-700">租户</label>
-        <TenantSelector tenants={tenants} value={tenant} onChange={setTenant} />
         <button
           disabled={loading || !effTenant}
           onClick={() => loadConfig(effTenant)}
