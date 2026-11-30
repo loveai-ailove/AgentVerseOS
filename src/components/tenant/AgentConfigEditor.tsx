@@ -2,6 +2,11 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { adminFetch } from "@/lib/tenant/api-client";
+import { TenantModelManager } from "./TenantModelManager";
+import { TenantExtensionManager } from "./TenantExtensionManager";
+import { TenantMcpManager } from "./TenantMcpManager";
+import { TenantAgentManager } from "./TenantAgentManager";
+import { TenantConfigManager } from "./TenantConfigManager";
 
 interface TemplateFiles {
   openclaw: Record<string, unknown>;
@@ -54,9 +59,13 @@ function setPath(obj: Record<string, unknown>, p: string, value: unknown): void 
 }
 
 /**
- * 智能体配置（2026-11-30 一期：厂家统一管控）
- * 编辑对象是「出厂模板」（AgentTemplate 表），不直接碰任何租户容器；
- * 保存前服务端逐字段校验（类型/白名单），通过才落库；下发在「配置同步」页执行。
+ * 智能体配置（2026-11-30 一期：厂家统一管控；同日按用户要求收敛为单页全功能）
+ * Tab 分两组：
+ * - 模板组（人设文件/配置字段/历史版本）：编辑出厂模板（AgentTemplate 表），
+ *   保存前服务端逐字段校验，通过才落库；下发在「配置同步」页执行。
+ * - 功能组（模型/插件技能/MCP/智能体设置/容器配置）：原配置页表单原样收编
+ *   （选租户直改或「所有租户」模式），与模板体系并存——直改后「配置同步」
+ *   页会显示 drift，可反向对账。
  */
 export function AgentConfigEditor() {
   const [data, setData] = useState<TemplateData | null>(null);
@@ -69,7 +78,7 @@ export function AgentConfigEditor() {
   const [oc, setOc] = useState<Record<string, unknown>>({});
   const [personas, setPersonas] = useState<Record<string, string>>({});
   const [note, setNote] = useState("");
-  const [tab, setTab] = useState<"persona" | "json" | "history">("persona");
+  const [tab, setTab] = useState<"persona" | "json" | "history" | "models" | "extensions" | "mcp" | "agents" | "config">("persona");
   const [jsonText, setJsonText] = useState("");
   const [jsonErr, setJsonErr] = useState("");
   const [viewVersion, setViewVersion] = useState<number | null>(null); // 查看历史版本（只读提示）
@@ -208,21 +217,40 @@ export function AgentConfigEditor() {
         </div>
       </div>
 
-      {/* Tab */}
-      <div className="flex gap-1 rounded-xl bg-gray-100 p-1 text-sm">
-        {([
-          ["persona", `人设文件（${personaCount}/3）`],
-          ["json", "配置字段（JSON）"],
-          ["history", `历史版本（${data?.history.length ?? 0}）`],
-        ] as const).map(([k, label]) => (
-          <button
-            key={k}
-            onClick={() => setTab(k)}
-            className={`flex-1 rounded-lg px-3 py-2 font-medium transition ${tab === k ? "bg-white text-gray-800 shadow-sm" : "text-gray-500 hover:text-gray-700"}`}
-          >
-            {label}
-          </button>
-        ))}
+      {/* Tab：模板组（编辑出厂模板）+ 功能组（原配置页表单，选租户直改） */}
+      <div className="space-y-2">
+        <div className="flex flex-wrap items-center gap-1 rounded-xl bg-gray-100 p-1 text-sm">
+          <span className="px-2 text-xs text-gray-400">出厂模板</span>
+          {([
+            ["persona", `人设文件（${personaCount}/3）`],
+            ["json", "配置字段（JSON）"],
+            ["history", `历史版本（${data?.history.length ?? 0}）`],
+          ] as const).map(([k, label]) => (
+            <button
+              key={k}
+              onClick={() => setTab(k)}
+              className={`rounded-lg px-3 py-2 font-medium transition ${tab === k ? "bg-white text-gray-800 shadow-sm" : "text-gray-500 hover:text-gray-700"}`}
+            >
+              {label}
+            </button>
+          ))}
+          <span className="ml-2 px-2 text-xs text-gray-400">配置功能（选租户直改）</span>
+          {([
+            ["models", "模型配置"],
+            ["extensions", "插件与技能"],
+            ["mcp", "MCP 管理"],
+            ["agents", "智能体设置"],
+            ["config", "容器配置"],
+          ] as const).map(([k, label]) => (
+            <button
+              key={k}
+              onClick={() => setTab(k)}
+              className={`rounded-lg px-3 py-2 font-medium transition ${tab === k ? "bg-white text-gray-800 shadow-sm" : "text-gray-500 hover:text-gray-700"}`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
       </div>
 
       {tab === "persona" && (
@@ -377,8 +405,16 @@ export function AgentConfigEditor() {
         </div>
       )}
 
+      {/* 功能组 Tab：原配置页组件原样收编（表单化，选租户或「所有租户」模式） */}
+      {tab === "models" && <TenantModelManager />}
+      {tab === "extensions" && <TenantExtensionManager />}
+      {tab === "mcp" && <TenantMcpManager />}
+      {tab === "agents" && <TenantAgentManager />}
+      {tab === "config" && <TenantConfigManager />}
+
       <p className="text-xs text-gray-400">
-        一期说明：保存只写模板（不影响租户）；需在「配置同步」页查看各租户对账状态并执行同步/回滚。
+        说明：「出厂模板」三个页签编辑模板，保存只写模板（不影响租户），在「配置同步」页查看对账并执行同步/回滚；
+        「配置功能」五个页签为原配置页表单（选租户直改或「所有租户」下发），直改后会在「配置同步」页显示为 drift，可对账回查。
       </p>
     </div>
   );
