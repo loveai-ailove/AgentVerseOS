@@ -4,7 +4,7 @@ import { requireApiPermission } from "@/lib/auth/api-auth";
 import { getCurrentUser } from "@/lib/auth/current-user";
 import { logOperation } from "@/lib/logger";
 import { OperType } from "@/generated/prisma/client";
-import type { ConfigRestartMode } from "@/lib/tenant/ops";
+import { tenantConfigGet, type ConfigRestartMode } from "@/lib/tenant/ops";
 import {
   TEMPLATE_TENANT_ID,
   getTemplateExtensionSwitches,
@@ -34,6 +34,41 @@ function parseRestart(v: unknown): ConfigRestartMode {
   return "never";
 }
 
+/** 点路径取值（插件 config 字段如 webSearch.apiKey） */
+function readDot(obj: any, p: string): unknown {
+  return p.split(".").reduce<any>((o, k) => (o && typeof o === "object" ? o[k] : undefined), obj);
+}
+function isEmptyValue(v: unknown): boolean {
+  return v === undefined || v === null || (typeof v === "string" && !v.trim());
+}
+
+/**
+ * 已声明密钥字段里当前还没填的那些（列表排序/徽标用）
+ * 读一次租户 openclaw.json（纯文件读），读不到就当作全部待填
+ */
+async function pendingSecretFields(
+  tenantId: string,
+  secrets: Record<string, { path: string }[]>,
+): Promise<Record<string, string[]>> {
+  const out: Record<string, string[]> = {};
+  if (!Object.keys(secrets).length) return out;
+  let entries: Record<string, any> = {};
+  try {
+    const { config } = await tenantConfigGet(tenantId);
+    entries = ((config as any).plugins?.entries ?? {}) as Record<string, any>;
+  } catch {
+    for (const [pid, fields] of Object.entries(secrets)) out[pid] = fields.map((f) => f.path);
+    return out;
+  }
+  for (const [pid, fields] of Object.entries(secrets)) {
+    const cfg = entries[pid]?.config ?? {};
+    // 通配字段（accounts.*.password）无法按点路径判定，忽略
+    const miss = fields.filter((f) => !f.path.includes("*") && isEmptyValue(readDot(cfg, f.path))).map((f) => f.path);
+    if (miss.length) out[pid] = miss;
+  }
+  return out;
+}
+
 /**
  * 插件 & 技能统一管理
  * GET ?tenant=&kind=plugins|skills → { container, running, items }
@@ -44,7 +79,8 @@ function parseRestart(v: unknown): ConfigRestartMode {
  * GET ?tenant=&kind=&id=&what=meta   → { meta }    插件可配置字段提示（sensitive 自动识别密钥字段）
  * GET ?tenant=&kind=skills&what=declarations → { declarations }  全部技能的 SKILL.md 声明（依赖全集）
  * GET ?tenant=&kind=skills&id=&what=declaration → { declaration }  单个技能声明 + frontmatter 原文
- * GET ?tenant=&kind=plugins → { items, secrets }  secrets = 各插件声明的密钥字段（列表标记用，5 分钟缓存）
+ * GET ?tenant=&kind=plugins → { items, secrets, todo }  secrets = 各插件声明的密钥字段（5 分钟缓存），
+ *   todo = 其中尚未填写的字段（列表把「已启用且待配置」排最前）
  * POST { tenant:"__all__", kind, entries: { id: bool } } → 整图写入模板开关（新版本，不碰容器）
  * POST { tenant, kind, id, enabled, restart } → { status }  单租户开关
  * POST { tenant, kind, batch: { id: bool }, restart } → { status }  批量开关（一次写配置+一次重启）
@@ -87,7 +123,10 @@ export async function GET(request: Request) {
     if (params.get("what") === "config") {
       const id = String(params.get("id") || "").trim();
       if (!id) throw new Error("缺少 id 参数");
-      const config = kind === "skills" ? await getSkillConfig(tenant, id) : await getPluginConfig(tenant, id);
+      // 模板模式与清单一致：读第一个运行中容器的实际配置
+      const who = tenant === TEMPLATE_TENANT_ID ? await pickRunningTenantId() : tenant;
+      if (!who) throw new Error("CONTAINER_NOT_RUNNING");
+      const config = kind === "skills" ? await getSkillConfig(who, id) : await getPluginConfig(who, id);
       return NextResponse.json({ config });
     }
     // 「所有租户」= 模板修改模式：清单用第一个运行中容器，开关状态取模板值
@@ -122,15 +161,17 @@ export async function GET(request: Request) {
           const id = p.id || p.name;
           if (id in switches) p.enabled = switches[id];
         });
+        const todo = await pendingSecretFields(listTenant, secrets);
         d.plugins.sort((a, b) => Number(b.enabled) - Number(a.enabled) || a.name.localeCompare(b.name));
-        return NextResponse.json({ running: true, items: d.plugins, switches, secrets });
+        return NextResponse.json({ running: true, items: d.plugins, switches, secrets, todo });
       }
       if (kind === "skills") {
         const d = await listSkills(tenant);
         return NextResponse.json({ running: true, items: d.skills });
       }
       const [d, secrets] = await Promise.all([listPlugins(tenant), secretNeedsP]);
-      return NextResponse.json({ running: true, items: d.plugins, secrets });
+      const todo = await pendingSecretFields(tenant, secrets);
+      return NextResponse.json({ running: true, items: d.plugins, secrets, todo });
     } catch (e) {
       if ((e as Error).message === "CONTAINER_NOT_RUNNING") {
         return NextResponse.json(templateMode ? { running: false, items: [], switches: await getTemplateExtensionSwitches(listKind) } : { running: false, items: [] });

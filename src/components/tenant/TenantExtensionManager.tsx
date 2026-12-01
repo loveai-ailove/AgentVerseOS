@@ -135,6 +135,8 @@ export function TenantExtensionManager({ tenant }: { tenant: string }) {
   const [declOpen, setDeclOpen] = useState(false);
   /** 插件密钥需求（列表标记，不点进配置也能看到） */
   const [pluginSecrets, setPluginSecrets] = useState<Record<string, PluginSecretField[]>>({});
+  /** 上述字段里尚未填写的（后端比对 openclaw.json；已启用且待配置的排最前） */
+  const [pluginTodo, setPluginTodo] = useState<Record<string, string[]>>({});
 
   useEffect(() => {
     (async () => {
@@ -168,12 +170,13 @@ export function TenantExtensionManager({ tenant }: { tenant: string }) {
             `/api/admin/tenants/extensions?tenant=${encodeURIComponent(id)}&kind=skills&what=declarations`,
           ).catch(() => null)
         : Promise.resolve(null);
-      const d = await adminFetch<{ running: boolean; items: Item[]; secrets?: Record<string, PluginSecretField[]> }>(
+      const d = await adminFetch<{ running: boolean; items: Item[]; secrets?: Record<string, PluginSecretField[]>; todo?: Record<string, string[]> }>(
         `/api/admin/tenants/extensions?tenant=${encodeURIComponent(id)}&kind=${k}`,
       );
       setRunning(d.running);
       setItems(d.items);
       setPluginSecrets(k === "plugins" ? d.secrets || {} : {});
+      setPluginTodo(k === "plugins" ? d.todo || {} : {});
       const dd = await declP;
       setDecls(dd?.declarations ?? {});
     } catch (e) {
@@ -654,8 +657,14 @@ export function TenantExtensionManager({ tenant }: { tenant: string }) {
     }
   };
 
+  /** 列表里的启用态（模板模式以本地开关图覆盖） */
+  const isOn = (x: Item) => {
+    const id = kind === "skills" ? x.name : x.id || x.name;
+    return isAll ? policyMap[id] ?? x.enabled : x.enabled;
+  };
+
   const filtered = items.filter((x) => {
-    if (onlyDisabled && x.enabled) return false;
+    if (onlyDisabled && isOn(x)) return false;
     if (!q) return true;
     const s = q.toLowerCase();
     return (
@@ -664,9 +673,20 @@ export function TenantExtensionManager({ tenant }: { tenant: string }) {
       x.description.toLowerCase().includes(s)
     );
   });
-  const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
+
+  /** 是否还缺配置：技能看 CLI 的 missing.env/missing.config；插件看密钥字段是否已填 */
+  const needCfg = (x: Item): boolean => {
+    if (kind === "skills") return Boolean(x.missing?.env?.length || x.missing?.config?.length);
+    if (kind === "plugins") return (pluginTodo[x.id || x.name]?.length ?? 0) > 0;
+    return false;
+  };
+  /** 排序权重：已启用(+2) > 待配置(+1)，同级按名称 */
+  const sortRank = (x: Item) => (isOn(x) ? 2 : 0) + (needCfg(x) ? 1 : 0);
+  const sorted = [...filtered].sort((a, b) => sortRank(b) - sortRank(a) || a.name.localeCompare(b.name));
+  const todoCount = sorted.filter((x) => isOn(x) && needCfg(x)).length;
+  const totalPages = Math.max(1, Math.ceil(sorted.length / PAGE_SIZE));
   const curPage = Math.min(page, totalPages);
-  const paged = filtered.slice((curPage - 1) * PAGE_SIZE, curPage * PAGE_SIZE);
+  const paged = sorted.slice((curPage - 1) * PAGE_SIZE, curPage * PAGE_SIZE);
 
   const kindLabel = kind === "skills" ? "技能" : kind === "plugins" ? "插件" : "工具";
 
@@ -842,7 +862,9 @@ export function TenantExtensionManager({ tenant }: { tenant: string }) {
             <span>
               {loading
                 ? "加载清单中…"
-                : `共 ${items.length} 项，显示 ${filtered.length} 项（已启用 ${items.filter((x) => x.enabled).length}）`}
+                : `共 ${items.length} 项，显示 ${filtered.length} 项（已启用 ${items.filter((x) => isOn(x)).length}${
+                    todoCount ? `，待配置 ${todoCount}` : ""
+                  }）`}
             </span>
             <label className="flex cursor-pointer items-center gap-1.5 text-gray-500">
               <input
@@ -954,16 +976,27 @@ export function TenantExtensionManager({ tenant }: { tenant: string }) {
                       )}
                       {kind === "plugins" && (pluginSecrets[id]?.length ?? 0) > 0 && (
                         <div className="mt-1 flex flex-wrap items-center gap-1">
-                          {pluginSecrets[id].map((f) => (
-                            <button
-                              key={f.path}
-                              onClick={() => openConfig(x)}
-                              title={`${f.help || f.label || f.path}（填入后加密存入凭据库，存为 ${f.env}）`}
-                              className="rounded bg-amber-50 px-1.5 py-0.5 text-[11px] text-amber-700 hover:bg-amber-100"
-                            >
-                              需密钥：{f.path} → {f.env}
-                            </button>
-                          ))}
+                          {pluginSecrets[id].map((f) => {
+                            // 通配字段（accounts.*.password）后端无法按点路径判定是否已填，不做绿/黄表态
+                            const wild = f.path.includes("*");
+                            const todo = (pluginTodo[id] ?? []).includes(f.path);
+                            return (
+                              <button
+                                key={f.path}
+                                onClick={() => openConfig(x)}
+                                title={`${f.help || f.label || f.path}（填入后加密存入凭据库，存为 ${f.env}）`}
+                                className={`rounded px-1.5 py-0.5 text-[11px] ${
+                                  wild
+                                    ? "bg-gray-100 text-gray-500 hover:bg-gray-200"
+                                    : todo
+                                      ? "bg-amber-50 text-amber-700 hover:bg-amber-100"
+                                      : "bg-emerald-50 text-emerald-700 hover:bg-emerald-100"
+                                }`}
+                              >
+                                {wild ? `需密钥（JSON）：${f.path}` : todo ? `需密钥：${f.path}` : `已配：${f.path} ✓`} → {f.env}
+                              </button>
+                            );
+                          })}
                         </div>
                       )}
                       {hasMiss && (
