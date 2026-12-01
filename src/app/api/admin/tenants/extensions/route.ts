@@ -17,6 +17,8 @@ import {
   getPluginMeta,
   getSkillConfig,
   listPlugins,
+  listPluginSecretNeeds,
+  listSkillDeclarations,
   listSkills,
   savePluginConfig,
   saveSkillConfig,
@@ -40,6 +42,9 @@ function parseRestart(v: unknown): ConfigRestartMode {
  *   （模板未显式设置的条目保持清单实际值）
  * GET ?tenant=&kind=&id=&what=config → { config }  读插件/技能额外配置
  * GET ?tenant=&kind=&id=&what=meta   → { meta }    插件可配置字段提示（sensitive 自动识别密钥字段）
+ * GET ?tenant=&kind=skills&what=declarations → { declarations }  全部技能的 SKILL.md 声明（依赖全集）
+ * GET ?tenant=&kind=skills&id=&what=declaration → { declaration }  单个技能声明 + frontmatter 原文
+ * GET ?tenant=&kind=plugins → { items, secrets }  secrets = 各插件声明的密钥字段（列表标记用，5 分钟缓存）
  * POST { tenant:"__all__", kind, entries: { id: bool } } → 整图写入模板开关（新版本，不碰容器）
  * POST { tenant, kind, id, enabled, restart } → { status }  单租户开关
  * POST { tenant, kind, batch: { id: bool }, restart } → { status }  批量开关（一次写配置+一次重启）
@@ -61,6 +66,24 @@ export async function GET(request: Request) {
       if (!who) throw new Error("CONTAINER_NOT_RUNNING");
       return NextResponse.json({ meta: await getPluginMeta(who, id) });
     }
+    // 技能声明全集（SKILL.md 的 requires/primaryEnv/homepage）：列表页常显用
+    if (params.get("what") === "declarations") {
+      const who = tenant === TEMPLATE_TENANT_ID ? await pickRunningTenantId() : tenant;
+      if (!who) throw new Error("CONTAINER_NOT_RUNNING");
+      const d = await listSkillDeclarations(who);
+      return NextResponse.json({ container: d.container, declarations: d.declarations });
+    }
+    // 单个技能声明（含 frontmatter 原文），供配置弹窗「声明来源」展示
+    if (params.get("what") === "declaration") {
+      const id = String(params.get("id") || "").trim();
+      if (!id) throw new Error("缺少 id 参数");
+      const who = tenant === TEMPLATE_TENANT_ID ? await pickRunningTenantId() : tenant;
+      if (!who) throw new Error("CONTAINER_NOT_RUNNING");
+      const d = await listSkillDeclarations(who);
+      const declaration = d.declarations[id];
+      if (!declaration) throw new Error(`未找到技能 ${id} 的声明（SKILL.md）`);
+      return NextResponse.json({ declaration });
+    }
     if (params.get("what") === "config") {
       const id = String(params.get("id") || "").trim();
       if (!id) throw new Error("缺少 id 参数");
@@ -78,6 +101,10 @@ export async function GET(request: Request) {
       }
     }
     const listKind = kind === "skills" ? "skills" : "plugins";
+    // 插件：并行拉「密钥需求」标记（5 分钟缓存；拿不到不影响列表）
+    const secretNeedsP = listKind === "plugins"
+      ? listPluginSecretNeeds(listTenant).catch(() => ({}) as Record<string, never>)
+      : Promise.resolve({} as Record<string, never>);
     try {
       if (templateMode) {
         // 开关覆盖为模板值（模板未显式设置的条目保持 CLI 清单实际值）
@@ -90,20 +117,20 @@ export async function GET(request: Request) {
           d.skills.sort((a, b) => Number(b.enabled) - Number(a.enabled) || a.name.localeCompare(b.name));
           return NextResponse.json({ running: true, items: d.skills, switches });
         }
-        const d = await listPlugins(listTenant);
+        const [d, secrets] = await Promise.all([listPlugins(listTenant), secretNeedsP]);
         d.plugins.forEach((p) => {
           const id = p.id || p.name;
           if (id in switches) p.enabled = switches[id];
         });
         d.plugins.sort((a, b) => Number(b.enabled) - Number(a.enabled) || a.name.localeCompare(b.name));
-        return NextResponse.json({ running: true, items: d.plugins, switches });
+        return NextResponse.json({ running: true, items: d.plugins, switches, secrets });
       }
       if (kind === "skills") {
         const d = await listSkills(tenant);
         return NextResponse.json({ running: true, items: d.skills });
       }
-      const d = await listPlugins(tenant);
-      return NextResponse.json({ running: true, items: d.plugins });
+      const [d, secrets] = await Promise.all([listPlugins(tenant), secretNeedsP]);
+      return NextResponse.json({ running: true, items: d.plugins, secrets });
     } catch (e) {
       if ((e as Error).message === "CONTAINER_NOT_RUNNING") {
         return NextResponse.json(templateMode ? { running: false, items: [], switches: await getTemplateExtensionSwitches(listKind) } : { running: false, items: [] });

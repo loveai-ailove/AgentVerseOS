@@ -14,6 +14,23 @@ interface MissingInfo {
   config?: string[];
   os?: string[];
 }
+/** 技能声明全集（SKILL.md metadata.openclaw，2026-12-01） */
+interface SkillDecl {
+  name: string;
+  filePath?: string;
+  baseDir?: string;
+  requires?: MissingInfo;
+  primaryEnv?: string;
+  homepage?: string;
+  frontmatter?: string;
+}
+/** 插件声明的密钥字段（后端 listPluginSecretNeeds，5 分钟缓存） */
+interface PluginSecretField {
+  path: string;
+  label?: string;
+  help?: string;
+  env: string;
+}
 interface Item {
   id?: string;
   name: string;
@@ -100,6 +117,10 @@ export function TenantExtensionManager({ tenant }: { tenant: string }) {
   /** 插件密钥字段表单（configUiHints.sensitive 自动识别，2026-12-01） */
   const [configMode, setConfigMode] = useState<"form" | "json">("form");
   const [pluginHints, setPluginHints] = useState<Record<string, { label?: string; help?: string; sensitive?: boolean; placeholder?: string }>>({});
+  /** 插件元信息全文（hints + configJsonSchema），供「声明来源」展示 */
+  const [pluginMeta, setPluginMeta] = useState<{ hints: Record<string, { label?: string; help?: string; sensitive?: boolean; placeholder?: string; advanced?: boolean }>; schema: unknown } | null>(null);
+  /** 通配/数组类敏感字段（如 accounts.*.password）：不适合表单，提示走 JSON */
+  const [pluginWildcard, setPluginWildcard] = useState<string[]>([]);
   const [pluginBound, setPluginBound] = useState<Record<string, string>>({});
   const [pluginValues, setPluginValues] = useState<Record<string, string>>({});
   /** 技能密钥绑定弹窗（2026-12-01） */
@@ -108,6 +129,12 @@ export function TenantExtensionManager({ tenant }: { tenant: string }) {
   const [secretKnown, setSecretKnown] = useState<Record<string, boolean>>({});
   const [secretSaving, setSecretSaving] = useState(false);
   const [secretErr, setSecretErr] = useState("");
+  /** 技能声明（列表常显 + 投配置弹窗「声明来源」，2026-12-01） */
+  const [decls, setDecls] = useState<Record<string, SkillDecl>>({});
+  const [skillDecl, setSkillDecl] = useState<SkillDecl | null>(null);
+  const [declOpen, setDeclOpen] = useState(false);
+  /** 插件密钥需求（列表标记，不点进配置也能看到） */
+  const [pluginSecrets, setPluginSecrets] = useState<Record<string, PluginSecretField[]>>({});
 
   useEffect(() => {
     (async () => {
@@ -135,11 +162,20 @@ export function TenantExtensionManager({ tenant }: { tenant: string }) {
     setError("");
     setMsg("");
     try {
-      const d = await adminFetch<{ running: boolean; items: Item[] }>(
+      // 技能：声明全集与清单并行请求（两个 docker exec 各 1~4s，串行会叠加）
+      const declP = k === "skills"
+        ? adminFetch<{ declarations: Record<string, SkillDecl> }>(
+            `/api/admin/tenants/extensions?tenant=${encodeURIComponent(id)}&kind=skills&what=declarations`,
+          ).catch(() => null)
+        : Promise.resolve(null);
+      const d = await adminFetch<{ running: boolean; items: Item[]; secrets?: Record<string, PluginSecretField[]> }>(
         `/api/admin/tenants/extensions?tenant=${encodeURIComponent(id)}&kind=${k}`,
       );
       setRunning(d.running);
       setItems(d.items);
+      setPluginSecrets(k === "plugins" ? d.secrets || {} : {});
+      const dd = await declP;
+      setDecls(dd?.declarations ?? {});
     } catch (e) {
       setError((e as Error).message);
       setRunning(null);
@@ -432,20 +468,40 @@ export function TenantExtensionManager({ tenant }: { tenant: string }) {
     setConfigErr("");
     setConfigText("{}");
     setPluginHints({});
+    setPluginMeta(null);
+    setPluginWildcard([]);
     setPluginValues({});
     setPluginBound({});
+    setSkillDecl(null);
+    setDeclOpen(false);
     setConfigMode(kind === "plugins" ? "form" : "json");
     try {
       const base = `/api/admin/tenants/extensions?tenant=${encodeURIComponent(effTenant)}&kind=${kind === "skills" ? "skills" : "plugins"}&id=${encodeURIComponent(id)}`;
       const d = await adminFetch<{ config: Record<string, unknown> }>(`${base}&what=config`);
       const cfg = d.config ?? {};
       setConfigText(JSON.stringify(cfg, null, 2));
+      if (kind === "skills") {
+        // 声明来源（SKILL.md 的 metadata.openclaw），拿不到不阻塞配置编辑
+        try {
+          const dd = await adminFetch<{ declaration: SkillDecl }>(`${base}&what=declaration`);
+          setSkillDecl(dd.declaration);
+        } catch {
+          setSkillDecl(decls[id] ?? null);
+        }
+      }
       if (kind === "plugins") {
         try {
-          const m = await adminFetch<{ meta: { hints: Record<string, { label?: string; help?: string; sensitive?: boolean; placeholder?: string }> } }>(`${base}&what=meta`);
+          const m = await adminFetch<{ meta: { hints: Record<string, { label?: string; help?: string; sensitive?: boolean; placeholder?: string; advanced?: boolean }>; schema: unknown } }>(`${base}&what=meta`);
+          setPluginMeta({ hints: m.meta?.hints || {}, schema: m.meta?.schema ?? null });
           const sens: Record<string, { label?: string; help?: string; sensitive?: boolean; placeholder?: string }> = {};
-          for (const [k, v] of Object.entries(m.meta?.hints || {})) if (v?.sensitive) sens[k] = v;
+          const wild: string[] = [];
+          for (const [k, v] of Object.entries(m.meta?.hints || {})) {
+            if (!v?.sensitive) continue;
+            if (k.includes("*")) wild.push(k); // 数组/通配字段无法按点路径写入，交给 JSON 编辑器
+            else sens[k] = v;
+          }
           setPluginHints(sens);
+          setPluginWildcard(wild);
           const bound: Record<string, string> = {};
           for (const k of Object.keys(sens)) {
             const v = readPath(cfg, k);
@@ -539,6 +595,12 @@ export function TenantExtensionManager({ tenant }: { tenant: string }) {
   };
 
   // ---------- 技能密钥绑定 ----------
+  /** 技能声明的 env 全集（优先 SKILL.md 声明，其次 CLI 缺失项 + primaryEnv） */
+  const declEnvsOf = (it: Item): string[] => {
+    const env = decls[it.name]?.requires?.env;
+    return env && env.length ? env : needEnvs(it);
+  };
+
   const openSecretBind = async (item: Item) => {
     setSecretItem(item);
     setSecretErr("");
@@ -547,7 +609,7 @@ export function TenantExtensionManager({ tenant }: { tenant: string }) {
     try {
       const l = await adminFetch<{ secrets: Array<{ name: string }> }>("/api/admin/secrets");
       const known: Record<string, boolean> = {};
-      for (const n of needEnvs(item)) known[n] = l.secrets.some((s) => s.name === n);
+      for (const n of declEnvsOf(item)) known[n] = l.secrets.some((s) => s.name === n);
       setSecretKnown(known);
     } catch {
       // 凭据库不可用时不阻塞弹窗
@@ -819,6 +881,13 @@ export function TenantExtensionManager({ tenant }: { tenant: string }) {
                 const miss = x.missing;
                 const hasMiss = !!miss && Boolean(miss.env?.length || miss.bins?.length || miss.anyBins?.length || miss.os?.length || miss.config?.length);
                 const needEnv = kind === "skills" ? needEnvs(x) : [];
+                // 声明全集优先（SKILL.md），拿不到就退回 CLI 的 missing/primaryEnv
+                const decl = kind === "skills" ? decls[x.name] : undefined;
+                const declEnv = decl?.requires?.env?.length ? decl.requires.env : needEnv;
+                const missEnv = new Set(miss?.env ?? []);
+                const missBins = new Set(miss?.bins ?? []);
+                const declBins = decl?.requires?.bins ?? [];
+                const showDecl = kind === "skills" && (declEnv.length > 0 || declBins.length > 0 || Boolean(decl?.homepage));
                 return (
                   <tr key={id} className={`border-b border-gray-50 hover:bg-gray-50/50 ${selected.has(id) ? "bg-indigo-50/40" : ""}`}>
                     <td className="px-3 py-2.5 align-top">
@@ -850,18 +919,68 @@ export function TenantExtensionManager({ tenant }: { tenant: string }) {
                           </span>
                         )}
                       </div>
+                      {showDecl && (
+                        <div className="mt-1 flex flex-wrap items-center gap-1">
+                          {declEnv.map((e) =>
+                            missEnv.has(e) ? (
+                              <span key={e} className="rounded bg-rose-50 px-1.5 py-0.5 text-[11px] text-rose-600" title="技能已声明但容器环境里没有">
+                                缺 Key：{e}
+                              </span>
+                            ) : (
+                              <span key={e} className="rounded bg-emerald-50 px-1.5 py-0.5 text-[11px] text-emerald-700" title="已声明且容器环境已具备">
+                                需 Key：{e} ✓
+                              </span>
+                            ),
+                          )}
+                          {/* 已声明的命令只在缺时告警，避免噪音 */}
+                          {declBins
+                            .filter((b) => missBins.has(b))
+                            .map((b) => (
+                              <span key={b} className="rounded bg-gray-100 px-1.5 py-0.5 text-[11px] text-gray-500">
+                                缺命令：{b}
+                              </span>
+                            ))}
+                          {decl?.homepage && (
+                            <a
+                              href={decl.homepage}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="text-[11px] text-indigo-500 hover:underline"
+                            >
+                              文档 ↗
+                            </a>
+                          )}
+                        </div>
+                      )}
+                      {kind === "plugins" && (pluginSecrets[id]?.length ?? 0) > 0 && (
+                        <div className="mt-1 flex flex-wrap items-center gap-1">
+                          {pluginSecrets[id].map((f) => (
+                            <button
+                              key={f.path}
+                              onClick={() => openConfig(x)}
+                              title={`${f.help || f.label || f.path}（填入后加密存入凭据库，存为 ${f.env}）`}
+                              className="rounded bg-amber-50 px-1.5 py-0.5 text-[11px] text-amber-700 hover:bg-amber-100"
+                            >
+                              需密钥：{f.path} → {f.env}
+                            </button>
+                          ))}
+                        </div>
+                      )}
                       {hasMiss && (
                         <div className="mt-1 flex flex-wrap gap-1">
-                          {miss?.env?.map((e) => (
-                            <span key={e} className="rounded bg-rose-50 px-1.5 py-0.5 text-[11px] text-rose-600">
-                              缺 Key：{e}
-                            </span>
-                          ))}
-                          {miss?.bins?.map((b) => (
-                            <span key={b} className="rounded bg-gray-100 px-1.5 py-0.5 text-[11px] text-gray-500">
-                              缺命令：{b}
-                            </span>
-                          ))}
+                          {/* 未拿到声明时：退回显示 CLI 缺的 env */}
+                          {!showDecl &&
+                            miss?.env?.map((e) => (
+                              <span key={e} className="rounded bg-rose-50 px-1.5 py-0.5 text-[11px] text-rose-600">
+                                缺 Key：{e}
+                              </span>
+                            ))}
+                          {!showDecl &&
+                            miss?.bins?.map((b) => (
+                              <span key={b} className="rounded bg-gray-100 px-1.5 py-0.5 text-[11px] text-gray-500">
+                                缺命令：{b}
+                              </span>
+                            ))}
                           {miss?.anyBins?.length ? (
                             <span className="rounded bg-gray-100 px-1.5 py-0.5 text-[11px] text-gray-500">
                               缺其一：{miss.anyBins.join(" / ")}
@@ -906,7 +1025,7 @@ export function TenantExtensionManager({ tenant }: { tenant: string }) {
                     </td>
                     <td className="px-4 py-2.5 text-right">
                       <div className="flex items-center justify-end gap-2 whitespace-nowrap">
-                        {!isAll && kind === "skills" && needEnv.length > 0 && (
+                        {!isAll && kind === "skills" && declEnv.length > 0 && (
                           <button
                             disabled={busy === id}
                             onClick={() => openSecretBind(x)}
@@ -1091,6 +1210,90 @@ export function TenantExtensionManager({ tenant }: { tenant: string }) {
       >
         <div className="space-y-3">
           {configErr && <div className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-600">{configErr}</div>}
+          {/* ---------- 声明来源（C：让用户看到「这是官方声明的」） ---------- */}
+          {!configLoading && kind === "skills" && skillDecl && (
+            <div className="rounded-lg border border-gray-200 bg-gray-50/70 px-3 py-2 text-xs text-gray-600">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-medium text-gray-700">声明来源</span>
+                <code className="rounded bg-white px-1 py-0.5 text-[11px] text-gray-500 ring-1 ring-gray-200">
+                  {skillDecl.filePath || "SKILL.md"}
+                </code>
+                {skillDecl.homepage && (
+                  <a href={skillDecl.homepage} target="_blank" rel="noreferrer" className="text-[11px] text-indigo-500 hover:underline">
+                    官方文档 ↗
+                  </a>
+                )}
+              </div>
+              <div className="mt-1 flex flex-wrap items-center gap-1">
+                {(skillDecl.requires?.env || []).map((e) => (
+                  <span key={e} className="rounded bg-white px-1.5 py-0.5 text-[11px] text-gray-600 ring-1 ring-gray-200">
+                    需 Key：{e}
+                  </span>
+                ))}
+                {(skillDecl.requires?.bins || []).map((b) => (
+                  <span key={b} className="rounded bg-white px-1.5 py-0.5 text-[11px] text-gray-500 ring-1 ring-gray-200">
+                    需命令：{b}
+                  </span>
+                ))}
+                {(skillDecl.requires?.anyBins || []).length ? (
+                  <span className="rounded bg-white px-1.5 py-0.5 text-[11px] text-gray-500 ring-1 ring-gray-200">
+                    需其一：{skillDecl.requires!.anyBins!.join(" / ")}
+                  </span>
+                ) : null}
+                {(skillDecl.requires?.os || []).length ? (
+                  <span className="rounded bg-white px-1.5 py-0.5 text-[11px] text-gray-500 ring-1 ring-gray-200">
+                    仅 {(skillDecl.requires!.os || []).join(" / ")}
+                  </span>
+                ) : null}
+                {!skillDecl.requires?.env?.length && !skillDecl.requires?.bins?.length && (
+                  <span className="text-[11px] text-gray-400">此技能未声明 Key/命令依赖</span>
+                )}
+              </div>
+              {skillDecl.frontmatter && (
+                <>
+                  <button onClick={() => setDeclOpen((v) => !v)} className="mt-1 text-[11px] text-indigo-600 hover:underline">
+                    {declOpen ? "收起 frontmatter 原文" : "查看 frontmatter 原文"}
+                  </button>
+                  {declOpen && (
+                    <pre className="mt-1 max-h-56 overflow-auto whitespace-pre-wrap rounded bg-white p-2 font-mono text-[11px] leading-4 text-gray-600 ring-1 ring-gray-200">
+                      {skillDecl.frontmatter}
+                    </pre>
+                  )}
+                </>
+              )}
+            </div>
+          )}
+          {!configLoading && kind === "plugins" && pluginMeta && (
+            <div className="rounded-lg border border-gray-200 bg-gray-50/70 px-3 py-2 text-xs text-gray-600">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="font-medium text-gray-700">声明来源</span>
+                <code className="rounded bg-white px-1 py-0.5 text-[11px] text-gray-500 ring-1 ring-gray-200">
+                  plugins info · configUiHints / configJsonSchema
+                </code>
+              </div>
+              <div className="mt-1 flex flex-wrap items-center gap-1">
+                {Object.entries(pluginMeta.hints || {})
+                  .filter(([, h]) => h?.sensitive)
+                  .map(([p]) => (
+                    <span key={p} className={`rounded px-1.5 py-0.5 text-[11px] ${p.includes("*") ? "bg-amber-50 text-amber-700" : "bg-rose-50 text-rose-600"}`}>
+                      需密钥：{p}
+                      {p.includes("*") ? "（JSON）" : ""}
+                    </span>
+                  ))}
+                {!Object.values(pluginMeta.hints || {}).some((h) => h?.sensitive) && (
+                  <span className="text-[11px] text-gray-400">此插件未声明敏感字段</span>
+                )}
+              </div>
+              <button onClick={() => setDeclOpen((v) => !v)} className="mt-1 text-[11px] text-indigo-600 hover:underline">
+                {declOpen ? "收起 schema 原文" : "查看 configJsonSchema 原文"}
+              </button>
+              {declOpen && (
+                <pre className="mt-1 max-h-56 overflow-auto whitespace-pre-wrap rounded bg-white p-2 font-mono text-[11px] leading-4 text-gray-600 ring-1 ring-gray-200">
+                  {JSON.stringify(pluginMeta.schema ?? {}, null, 2)}
+                </pre>
+              )}
+            </div>
+          )}
           {configLoading ? (
             <div className="py-10 text-center text-sm text-gray-400">加载配置中…</div>
           ) : (
@@ -1117,6 +1320,13 @@ export function TenantExtensionManager({ tenant }: { tenant: string }) {
                     以下字段由插件声明为敏感（configUiHints.sensitive）。填写后密钥加密存入凭据库，
                     配置里只写 <code className="rounded bg-white/70 px-1">{"${NAME}"}</code> 引用，由 docker run -e 注入容器（会重建一次容器）。
                   </div>
+                  {pluginWildcard.length > 0 && (
+                    <div className="rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800">
+                      下列敏感字段是数组/通配路径，无法用表单逐个填写，请切到「JSON 全文」并在对应位置写{" "}
+                      <code className="rounded bg-white/70 px-1">{"${NAME}"}</code> 引用：{" "}
+                      <span className="font-mono">{pluginWildcard.join("、")}</span>
+                    </div>
+                  )}
                   {Object.entries(pluginHints).map(([path, hint]) => {
                     const bound = pluginBound[path];
                     const env = guessEnvName(configItem?.id || configItem?.name || "", path, hint.help);
@@ -1186,7 +1396,7 @@ export function TenantExtensionManager({ tenant }: { tenant: string }) {
             该技能在容器内声明了下列环境变量依赖。填写后加密存入凭据库并重建容器注入（约 10–30 秒），
             重新加载清单后「缺 Key」标记会消失。
           </div>
-          {(secretItem ? needEnvs(secretItem) : []).map((env) => (
+          {(secretItem ? declEnvsOf(secretItem) : []).map((env) => (
             <div key={env}>
               <label className="mb-1 flex items-center gap-2 text-xs font-medium text-gray-600">
                 <code className="rounded bg-gray-100 px-1.5 py-0.5">{env}</code>
@@ -1203,7 +1413,7 @@ export function TenantExtensionManager({ tenant }: { tenant: string }) {
               />
             </div>
           ))}
-          {secretItem && needEnvs(secretItem).length === 0 && (
+          {secretItem && declEnvsOf(secretItem).length === 0 && (
             <p className="text-xs text-gray-400">该技能未声明环境变量依赖。</p>
           )}
           <div className="flex items-center justify-between pt-1">

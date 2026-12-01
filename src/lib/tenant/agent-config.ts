@@ -17,6 +17,7 @@ import path from "node:path";
 import { prisma } from "@/lib/prisma";
 import {
   run,
+  runWithInput,
   errMsg,
   containerState,
   resolveContainerName,
@@ -396,6 +397,220 @@ export async function getPluginMeta(tenantId: string, pluginId: string): Promise
     hints,
     schema: p.configJsonSchema ?? null,
   };
+}
+
+// ---------- 插件密钥需求（列表标记，2026-12-01） ----------
+
+/** 插件声明的密钥字段（configUiHints.sensitive）与推荐的凭据名 */
+export interface PluginSecretField {
+  path: string;
+  label?: string;
+  help?: string;
+  /** 推荐的容器环境变量名（优先 help 里 fallback 声明的名字） */
+  env: string;
+}
+
+/** `plugins info --all` 要 4-5 秒，列表页命中缓存即可，安装/卸载后靠 TTL 自然过期 */
+const pluginSecretCache = new Map<string, { at: number; data: Record<string, PluginSecretField[]> }>();
+const PLUGIN_SECRET_TTL = 5 * 60_000;
+
+/** 与前端 guessEnvName 同规则：help 里 fallback 的变量名优先，否则 OC_PLUGIN_<ID>_<FIELD> */
+function guessEnvFromHelp(pluginId: string, fieldPath: string, help?: string): string {
+  const afterFallback = (help || "").split(/fallback:/i)[1] || "";
+  const m =
+    /([A-Z][A-Z0-9_]{2,})/.exec(afterFallback) ||
+    /([A-Z][A-Z0-9_]{3,}(?:_API_KEY|_KEY|_TOKEN))/.exec(help || "");
+  if (m) return m[1];
+  const last = fieldPath.split(".").pop() || "API_KEY";
+  return `OC_PLUGIN_${pluginId.toUpperCase().replace(/[^A-Z0-9]/g, "_")}_${last
+    .replace(/([a-z])([A-Z])/g, "$1_$2")
+    .toUpperCase()}`;
+}
+
+/**
+ * 一次拉取全部插件的密钥需求（`plugins info --all --json`），带 5 分钟进程缓存。
+ * 只保留 sensitive 字段的 path/label/help/env，不进数据库、不涉敏感值。
+ */
+export async function listPluginSecretNeeds(
+  tenantId: string,
+  opts?: { force?: boolean },
+): Promise<Record<string, PluginSecretField[]>> {
+  const tenant = await requireTenant(tenantId);
+  const name = resolveContainerName(tenant);
+  const hit = pluginSecretCache.get(name);
+  if (!opts?.force && hit && Date.now() - hit.at < PLUGIN_SECRET_TTL) return hit.data;
+  if ((await containerState(name)) !== "running") return {};
+  const { code, stdout } = await run(
+    "docker",
+    ["exec", "--user", "node", name, "openclaw", "plugins", "info", "--all", "--json"],
+    120_000,
+  );
+  if (code !== 0) return hit?.data ?? {};
+  let arr: any[] = [];
+  try {
+    const parsed = JSON.parse(stdout || "[]");
+    arr = Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return hit?.data ?? {};
+  }
+  const data: Record<string, PluginSecretField[]> = {};
+  for (const it of arr) {
+    const p = it?.plugin ?? {};
+    const id = String(p.id ?? "");
+    if (!id) continue;
+    const hints = (p.configUiHints && typeof p.configUiHints === "object" ? p.configUiHints : {}) as Record<string, PluginFieldHint>;
+    const fields: PluginSecretField[] = [];
+    for (const [path, h] of Object.entries(hints)) {
+      if (!h?.sensitive) continue;
+      fields.push({ path, label: h.label, help: h.help, env: guessEnvFromHelp(id, path, h.help) });
+    }
+    if (fields.length) data[id] = fields;
+  }
+  pluginSecretCache.set(name, { at: Date.now(), data });
+  return data;
+}
+
+// ---------- 技能声明（SKILL.md frontmatter，2026-12-01） ----------
+
+/** 技能声明全集（SKILL.md 的 metadata.openclaw.requires 等） */
+export interface SkillRequires {
+  env: string[];
+  bins: string[];
+  anyBins: string[];
+  config: string[];
+  os: string[];
+}
+export interface SkillDeclaration {
+  name: string;
+  /** 容器内 SKILL.md 绝对路径（声明来源） */
+  filePath?: string;
+  baseDir?: string;
+  /** 依赖全集；CLI 的 missing 只是「当前缺的」，这里是「声明的」 */
+  requires?: SkillRequires;
+  primaryEnv?: string;
+  homepage?: string;
+  /** frontmatter 原文（截断 40 行，供界面展示「声明来源」） */
+  frontmatter?: string;
+}
+
+/**
+ * 批量解析容器内所有技能的 SKILL.md 声明（一条命令扫完，不逐个 exec）。
+ * 技能包声明格式：frontmatter 的 metadata.openclaw.requires.{env,bins,anyBins,config,os}
+ * 与 primaryEnv。CLI skills --json 只给出 missing（缺的），这个补齐「声明的全集」。
+ */
+const SKILL_DECL_SCRIPT = `
+const fs = require("fs"), path = require("path");
+const roots = ["/app/skills", "/home/node/.openclaw/skills", "/home/node/.openclaw/workspace/skills"];
+const out = {};
+const NL = String.fromCharCode(10);
+function unquote(s) {
+  s = String(s || "").trim();
+  if ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'"))) return s.slice(1, -1);
+  return s;
+}
+function arrOf(seg, key) {
+  const marker = '"' + key + '"';
+  const i = seg.indexOf(marker);
+  if (i < 0) return [];
+  const lb = seg.indexOf("[", i);
+  const rb = lb < 0 ? -1 : seg.indexOf("]", lb);
+  if (lb < 0 || rb < 0) return [];
+  return seg.slice(lb + 1, rb).split(",").map(unquote).filter(Boolean);
+}
+function requiresOf(fm) {
+  const i = fm.indexOf('"requires"');
+  if (i < 0) return null;
+  const start = fm.indexOf("{", i);
+  if (start < 0) return null;
+  let depth = 0, end = -1;
+  for (let k = start; k < fm.length; k++) {
+    const ch = fm[k];
+    if (ch === "{") depth++;
+    else if (ch === "}") { depth--; if (depth === 0) { end = k; break; } }
+  }
+  if (end < 0) return null;
+  const seg = fm.slice(start, end + 1);
+  return {
+    env: arrOf(seg, "env"),
+    bins: arrOf(seg, "bins"),
+    anyBins: arrOf(seg, "anyBins"),
+    config: arrOf(seg, "config"),
+    os: arrOf(seg, "os")
+  };
+}
+function frontmatterOf(s) {
+  if (s.slice(0, 3) !== "---") return null;
+  const first = s.indexOf(NL, 3);
+  if (first < 0) return null;
+  const close = s.indexOf(NL + "---", first);
+  if (close < 0) return null;
+  return s.slice(first + 1, close + 1);
+}
+function lineValue(fm, key) {
+  const lines = fm.split(NL);
+  for (const ln of lines) {
+    if (ln.startsWith(key + ":")) return unquote(ln.slice(key.length + 1));
+  }
+  return "";
+}
+function primaryEnvOf(fm) {
+  const i = fm.indexOf('"primaryEnv"');
+  if (i < 0) return undefined;
+  const colon = fm.indexOf(":", i);
+  if (colon < 0) return undefined;
+  const q1 = fm.indexOf('"', colon + 1);
+  const q2 = q1 < 0 ? -1 : fm.indexOf('"', q1 + 1);
+  if (q1 < 0 || q2 < 0) return undefined;
+  return fm.slice(q1 + 1, q2);
+}
+function parse(file, baseDir) {
+  let s = "";
+  try { s = fs.readFileSync(file, "utf8"); } catch (e) { return; }
+  const fm = frontmatterOf(s);
+  if (!fm) return;
+  const name = lineValue(fm, "name") || path.basename(baseDir);
+  if (!name || out[name]) return;
+  out[name] = {
+    name: name,
+    filePath: file,
+    baseDir: baseDir,
+    requires: requiresOf(fm) || undefined,
+    primaryEnv: primaryEnvOf(fm),
+    homepage: lineValue(fm, "homepage") || undefined,
+    frontmatter: fm.split(NL).slice(0, 40).join(NL)
+  };
+}
+function walk(dir) {
+  let ents = [];
+  try { ents = fs.readdirSync(dir, { withFileTypes: true }); } catch (e) { return; }
+  for (const e of ents) {
+    if (!e.isDirectory()) continue;
+    const p = path.join(dir, e.name);
+    const f = path.join(p, "SKILL.md");
+    if (fs.existsSync(f)) parse(f, p); else walk(p);
+  }
+}
+for (const r of roots) walk(r);
+console.log(JSON.stringify(out));
+`;
+
+export async function listSkillDeclarations(
+  tenantId: string,
+): Promise<{ container: string; declarations: Record<string, SkillDeclaration> }> {
+  const tenant = await requireTenant(tenantId);
+  const name = resolveContainerName(tenant);
+  if ((await containerState(name)) !== "running") {
+    throw new Error("CONTAINER_NOT_RUNNING");
+  }
+  const { code, stdout, stderr } = await runWithInput(
+    "docker",
+    ["exec", "-i", "--user", "node", name, "node", "-"],
+    SKILL_DECL_SCRIPT,
+    60_000,
+  );
+  if (code !== 0) throw new Error(`读取技能声明失败: ${stderr.slice(-300)}`);
+  const d = JSON.parse(stdout || "{}") as Record<string, SkillDeclaration>;
+  return { container: name, declarations: d };
 }
 
 // ---------- 技能 ----------
