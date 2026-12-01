@@ -354,6 +354,50 @@ export async function saveSkillConfig(
   return status;
 }
 
+/** 插件可配置字段提示（OpenClaw `plugins info` 的 configUiHints；sensitive = 密钥类字段） */
+export interface PluginFieldHint {
+  label?: string;
+  help?: string;
+  sensitive?: boolean;
+  placeholder?: string;
+  advanced?: boolean;
+}
+export interface PluginMeta {
+  id: string;
+  name: string;
+  description: string;
+  hints: Record<string, PluginFieldHint>;
+  schema: unknown;
+}
+
+/**
+ * 读插件元信息（容器内 `openclaw plugins info <id> --json`）。
+ * 用于「密钥字段自动识别」：configUiHints 里 sensitive 为 true 的字段即需凭据库绑定，
+ * help 里常写明 fallback 的 env 变量名（如 GEMINI_API_KEY）。
+ */
+export async function getPluginMeta(tenantId: string, pluginId: string): Promise<PluginMeta> {
+  const tenant = await requireTenant(tenantId);
+  const name = resolveContainerName(tenant);
+  if ((await containerState(name)) !== "running") {
+    throw new Error("CONTAINER_NOT_RUNNING");
+  }
+  const { code, stdout, stderr } = await run(
+    "docker",
+    ["exec", "--user", "node", name, "openclaw", "plugins", "info", pluginId, "--json"],
+    60_000,
+  );
+  if (code !== 0) throw new Error(`获取插件信息失败: ${stderr.slice(-300)}`);
+  const p = (JSON.parse(stdout || "{}").plugin ?? {}) as Record<string, any>;
+  const hints = (p.configUiHints && typeof p.configUiHints === "object" ? p.configUiHints : {}) as Record<string, PluginFieldHint>;
+  return {
+    id: String(p.id ?? pluginId),
+    name: String(p.name ?? pluginId),
+    description: String(p.description ?? ""),
+    hints,
+    schema: p.configJsonSchema ?? null,
+  };
+}
+
 // ---------- 技能 ----------
 
 export interface SkillRow {
@@ -365,6 +409,11 @@ export interface SkillRow {
   eligible: boolean;
   disabled: boolean;
   enabled: boolean; // CLI 技能对象只有 disabled，enabled = !disabled（UI 开关/排序依赖）
+  /** 技能的 primaryEnv（apiKey 映射到的环境变量名），来自 SKILL.md metadata */
+  primaryEnv?: string;
+  /** 不可用原因（CLI 直接给出）：缺二进制 / 缺环境变量 / 需额外配置 / 系统不匹配 */
+  missing?: { bins: string[]; anyBins: string[]; env: string[]; config: string[]; os: string[] };
+  homepage?: string;
 }
 
 export async function listSkills(
@@ -382,6 +431,7 @@ export async function listSkills(
   );
   if (code !== 0) throw new Error(`获取技能清单失败: ${stderr.slice(-300)}`);
   const d = JSON.parse(stdout || "{}");
+  const arr = (v: unknown) => (Array.isArray(v) ? v.map(String) : []);
   const skills: SkillRow[] = (d.skills || []).map((s: any) => ({
     name: String(s.name),
     description: String(s.description ?? ""),
@@ -391,6 +441,17 @@ export async function listSkills(
     eligible: !!s.eligible,
     disabled: !!s.disabled,
     enabled: !s.disabled,
+    primaryEnv: s.primaryEnv ? String(s.primaryEnv) : undefined,
+    homepage: s.homepage ? String(s.homepage) : undefined,
+    missing: s.missing && typeof s.missing === "object"
+      ? {
+          bins: arr(s.missing.bins),
+          anyBins: arr(s.missing.anyBins),
+          env: arr(s.missing.env),
+          config: arr(s.missing.config),
+          os: arr(s.missing.os),
+        }
+      : undefined,
   }));
   // 已启用的排前面，同组内按名称排序
   skills.sort((a, b) => Number(b.enabled) - Number(a.enabled) || a.name.localeCompare(b.name));
@@ -409,6 +470,33 @@ export async function setSkillEnabled(
   (entries[skillName] ??= {}).enabled = enabled;
   const status = await saveTenantConfig(tenantId, config, restart);
   log(`租户 ${tenantId} 技能 ${skillName} → ${enabled ? "启用" : "禁用"}`);
+  return status;
+}
+
+/**
+ * 批量开关（2026-12-01）：一次写配置 + 一次重启，避免多选逐条下发导致多次重启。
+ * 只改 enabled，不动已有 config 段。
+ */
+export async function setExtensionsEnabled(
+  tenantId: string,
+  kind: "plugins" | "skills",
+  entriesPatch: Record<string, boolean>,
+  restart: ConfigRestartMode,
+): Promise<string> {
+  const list = Object.entries(entriesPatch);
+  if (!list.length) throw new Error("缺少开关项");
+  const { config } = await loadTenantConfig(tenantId);
+  if (kind === "skills") {
+    const skills = (config.skills ??= {});
+    const entries = (skills.entries ??= {});
+    for (const [id, on] of list) (entries[id] ??= {}).enabled = on;
+  } else {
+    const plugins = (config.plugins ??= {});
+    const entries = (plugins.entries ??= {});
+    for (const [id, on] of list) (entries[id] ??= {}).enabled = on;
+  }
+  const status = await saveTenantConfig(tenantId, config, restart);
+  log(`租户 ${tenantId} 批量${kind === "skills" ? "技能" : "插件"}开关 ${list.length} 项`);
   return status;
 }
 

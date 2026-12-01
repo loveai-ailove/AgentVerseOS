@@ -39,7 +39,40 @@ function kvText(rec?: Record<string, string>): string {
     .join("\n");
 }
 
-/** 当前模式由「智能体配置」页头选择器统一控制：ALL_TENANTS=模板修改模式，否则为具体租户 */
+/**
+ * MCP 的 env/headers 值支持 `${NAME}` 引用（OpenClaw 启动子进程时按容器环境变量解析，
+ * 2026-12-01 在 oc-t1 实测：`${X}` 可解析、`$X` 不解析、缺失变量保留原样）。
+ * 引用名统一取自「凭据库」，因此保存前校验名字是否存在。
+ */
+const MCP_REF_RE = /\$\{([A-Z][A-Z0-9_]{0,127})\}/g;
+function collectRefs(rec?: Record<string, string>): string[] {
+  const out: string[] = [];
+  for (const v of Object.values(rec ?? {})) {
+    for (const m of String(v).matchAll(MCP_REF_RE)) out.push(m[1]);
+  }
+  return out;
+}
+
+/** env / headers 的 `${NAME}` 引用说明（名字来自凭据库） */
+function RefHint({ names }: { names: string[] }) {
+  return (
+    <p className="mt-1 text-xs text-gray-500">
+      值可写 <code className="rounded bg-gray-100 px-1">{"${NAME}"}</code> 引用凭据库变量（启动 MCP 子进程时自动解析）；
+      {names.length ? (
+        <>
+          当前可用：
+          <span className="font-mono text-gray-600">{names.join("、")}</span>
+        </>
+      ) : (
+        <>凭据库还没有变量，可到「扩展与广场 → 凭据库」新建。</>
+      )}
+    </p>
+  );
+}
+
+/**
+ * 当前模式由「智能体配置」页头选择器统一控制：ALL_TENANTS=模板修改模式，否则为具体租户
+ */
 export function TenantMcpManager({ tenant }: { tenant: string }) {
   const [tenants, setTenants] = useState<TenantOpt[]>([]);
   const [servers, setServers] = useState<Record<string, McpServer>>({});
@@ -53,6 +86,8 @@ export function TenantMcpManager({ tenant }: { tenant: string }) {
   const [msg, setMsg] = useState("");
   // 连接探测
   const [probe, setProbe] = useState<{ label: string; result: ProbeResult | null; loading: boolean } | null>(null);
+  /** 凭据库变量名（MCP env/headers 的 ${NAME} 引用来源，2026-12-01） */
+  const [secretNames, setSecretNames] = useState<string[]>([]);
 
   useEffect(() => {
     (async () => {
@@ -62,6 +97,12 @@ export function TenantMcpManager({ tenant }: { tenant: string }) {
         // 默认保持「所有租户」（ALL_TENANTS）
       } catch (e) {
         setError((e as Error).message);
+      }
+      try {
+        const s = await adminFetch<{ secrets: Array<{ name: string }> }>("/api/admin/secrets");
+        setSecretNames((s.secrets || []).map((x) => x.name));
+      } catch {
+        setSecretNames([]);
       }
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -123,6 +164,14 @@ export function TenantMcpManager({ tenant }: { tenant: string }) {
       next = { ...servers, [editing]: draft };
     }
     if (bulk && !confirm(`将当前 MCP 配置（${Object.keys(next).length} 个 server）应用到全部 ${tenants.length} 个租户？`)) return;
+
+    // 引用校验：${NAME} 必须能在凭据库里找到，否则容器内会保留字面量导致鉴权失败
+    const refs = Object.values(next).flatMap((s) => [...collectRefs(s.env), ...collectRefs(s.headers)]);
+    const missingRefs = [...new Set(refs)].filter((n) => !secretNames.includes(n));
+    if (missingRefs.length) {
+      setError(`引用了凭据库中不存在的变量：${missingRefs.join("、")}；请先在「扩展与广场 → 凭据库」新建，或改用已有变量。`);
+      return;
+    }
 
     setSaving(true);
     setError("");
@@ -373,9 +422,10 @@ export function TenantMcpManager({ tenant }: { tenant: string }) {
                   <textarea
                     value={kvText(draft.headers)}
                     onChange={(e) => setDraft({ ...draft, headers: parseKv(e.target.value) })}
-                    placeholder={"Authorization=Bearer xxx"}
+                    placeholder={"Authorization=Bearer ${MCP_TOKEN}"}
                     className="block min-h-[80px] w-full resize-y rounded-lg border border-gray-200 bg-gray-50 p-3 font-mono text-xs"
                   />
+                  <RefHint names={secretNames} />
                 </div>
               </>
             ) : (
@@ -414,9 +464,10 @@ export function TenantMcpManager({ tenant }: { tenant: string }) {
                   <textarea
                     value={kvText(draft.env)}
                     onChange={(e) => setDraft({ ...draft, env: parseKv(e.target.value) })}
-                    placeholder={"API_KEY=xxx"}
+                    placeholder={"API_KEY=${MY_API_KEY}"}
                     className="block min-h-[80px] w-full resize-y rounded-lg border border-gray-200 bg-gray-50 p-3 font-mono text-xs"
                   />
+                  <RefHint names={secretNames} />
                 </div>
               </>
             )}

@@ -5,7 +5,15 @@ import { Modal } from "@/components/ui/Modal";
 import { adminFetch } from "@/lib/tenant/api-client";
 import { ALL_TENANTS, templateTenant, type TenantOpt } from "./TenantSelector";
 import { TenantToolsPanel } from "./TenantToolsPanel";
+import { TenantSecretManager } from "./TenantSecretManager";
 
+interface MissingInfo {
+  bins?: string[];
+  anyBins?: string[];
+  env?: string[];
+  config?: string[];
+  os?: string[];
+}
 interface Item {
   id?: string;
   name: string;
@@ -18,6 +26,10 @@ interface Item {
   eligible?: boolean;
   enabled: boolean;
   hasConfig?: boolean;
+  /** 技能：apiKey 映射的 primaryEnv / 不可用原因（2026-12-01） */
+  primaryEnv?: string;
+  missing?: MissingInfo;
+  homepage?: string;
 }
 interface HubItem {
   name: string;
@@ -30,8 +42,23 @@ interface HubItem {
 }
 
 const PAGE_SIZE = 10;
+
+/** 点路径读写（插件 config 字段如 webSearch.apiKey） */
+function readPath(obj: Record<string, any>, path: string): unknown {
+  return path.split(".").reduce<any>((o, k) => (o && typeof o === "object" ? o[k] : undefined), obj);
+}
+function writePath(obj: Record<string, any>, path: string, value: unknown): void {
+  const keys = path.split(".");
+  let cur = obj;
+  for (const k of keys.slice(0, -1)) {
+    if (!cur[k] || typeof cur[k] !== "object") cur[k] = {};
+    cur = cur[k];
+  }
+  cur[keys[keys.length - 1]] = value;
+}
+
 type Kind = "tools" | "plugins" | "skills";
-type View = "installed" | "hub";
+type View = "installed" | "hub" | "secrets";
 
 /** 当前模式由「智能体配置」页头选择器统一控制：ALL_TENANTS=模板修改模式，否则为具体租户 */
 export function TenantExtensionManager({ tenant }: { tenant: string }) {
@@ -53,6 +80,10 @@ export function TenantExtensionManager({ tenant }: { tenant: string }) {
   const [msg, setMsg] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
 
+  // 多选批量（2026-12-01）
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [batchBusy, setBatchBusy] = useState(false);
+
   // 广场
   const [hubQ, setHubQ] = useState("");
   const [hubItems, setHubItems] = useState<HubItem[]>([]);
@@ -66,6 +97,17 @@ export function TenantExtensionManager({ tenant }: { tenant: string }) {
   const [configLoading, setConfigLoading] = useState(false);
   const [configSaving, setConfigSaving] = useState(false);
   const [configErr, setConfigErr] = useState("");
+  /** 插件密钥字段表单（configUiHints.sensitive 自动识别，2026-12-01） */
+  const [configMode, setConfigMode] = useState<"form" | "json">("form");
+  const [pluginHints, setPluginHints] = useState<Record<string, { label?: string; help?: string; sensitive?: boolean; placeholder?: string }>>({});
+  const [pluginBound, setPluginBound] = useState<Record<string, string>>({});
+  const [pluginValues, setPluginValues] = useState<Record<string, string>>({});
+  /** 技能密钥绑定弹窗（2026-12-01） */
+  const [secretItem, setSecretItem] = useState<Item | null>(null);
+  const [secretInputs, setSecretInputs] = useState<Record<string, string>>({});
+  const [secretKnown, setSecretKnown] = useState<Record<string, boolean>>({});
+  const [secretSaving, setSecretSaving] = useState(false);
+  const [secretErr, setSecretErr] = useState("");
 
   useEffect(() => {
     (async () => {
@@ -124,12 +166,52 @@ export function TenantExtensionManager({ tenant }: { tenant: string }) {
     setPolicyMap(map);
   }, [isAll, kind, items]);
 
-  // 切换租户/类型时清空广场结果
+  // 切换租户/类型时清空广场结果与多选
   useEffect(() => {
     setHubItems([]);
     setHubSearched(false);
     setHubErr("");
+    setSelected(new Set());
   }, [tenant, kind]);
+
+  /** 批量开关：一次写配置 + 一次重启（模板模式只改本地开关图） */
+  const bulkSet = async (enabled: boolean) => {
+    if (!selected.size) return;
+    const ids = [...selected];
+    if (isAll) {
+      setPolicyMap((prev) => {
+        const next = { ...prev };
+        for (const id of ids) next[id] = enabled;
+        return next;
+      });
+      setPolicyDirty(true);
+      setSelected(new Set());
+      setMsg(`已把 ${ids.length} 项设为${enabled ? "启用" : "禁用"}（本地待保存），点「保存为统一模板」生效`);
+      return;
+    }
+    setBatchBusy(true);
+    setError("");
+    setMsg("");
+    try {
+      const batch: Record<string, boolean> = {};
+      for (const id of ids) batch[id] = enabled;
+      const d = await adminFetch<{ status: string }>("/api/admin/tenants/extensions", {
+        body: { tenant, kind, batch, restart: "if-running" },
+      });
+      setItems((prev) =>
+        prev.map((x) => {
+          const id = kind === "skills" ? x.name : x.id || x.name;
+          return batch[id] !== undefined ? { ...x, enabled: batch[id] } : x;
+        }),
+      );
+      setMsg(`批量完成：${ids.length} 项已${enabled ? "启用" : "禁用"}（一次写入、一次重启）：${d.status}`);
+      setSelected(new Set());
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBatchBusy(false);
+    }
+  };
 
   const toggle = async (item: Item) => {
     const id = kind === "skills" ? item.name : item.id || item.name;
@@ -323,21 +405,111 @@ export function TenantExtensionManager({ tenant }: { tenant: string }) {
   };
 
   // ---------- 配置编辑 ----------
+  /** 技能需要的环境变量名：CLI 缺什么 + primaryEnv */
+  const needEnvs = (it: Item): string[] => {
+    const s = new Set<string>();
+    for (const e of it.missing?.env || []) s.add(e);
+    if (it.primaryEnv) s.add(it.primaryEnv);
+    return [...s];
+  };
+
+  /** 插件敏感字段默认 env 名：优先取 help 里的 fallback 变量名 */
+  const guessEnvName = (pluginId: string, path: string, help?: string): string => {
+    const afterFallback = (help || "").split(/fallback:/i)[1] || "";
+    const m = /([A-Z][A-Z0-9_]{2,})/.exec(afterFallback) || /([A-Z][A-Z0-9_]{3,}(?:_API_KEY|_KEY|_TOKEN))/.exec(help || "");
+    if (m) return m[1];
+    const last = path.split(".").pop() || "API_KEY";
+    return `OC_PLUGIN_${pluginId.toUpperCase().replace(/[^A-Z0-9]/g, "_")}_${last.replace(/([a-z])([A-Z])/g, "$1_$2").toUpperCase()}`;
+  };
+
+  /**
+   * 打开配置：技能 = skills.entries（JSON）；插件 = 密钥字段表单（configUiHints.sensitive 自动识别）+ JSON 备选
+   */
   const openConfig = async (item: Item) => {
     const id = kind === "skills" ? item.name : item.id || item.name;
     setConfigItem(item);
     setConfigLoading(true);
     setConfigErr("");
     setConfigText("{}");
+    setPluginHints({});
+    setPluginValues({});
+    setPluginBound({});
+    setConfigMode(kind === "plugins" ? "form" : "json");
     try {
-      const d = await adminFetch<{ config: Record<string, unknown> }>(
-        `/api/admin/tenants/extensions?tenant=${encodeURIComponent(effTenant)}&kind=${kind === "skills" ? "skills" : "plugins"}&id=${encodeURIComponent(id)}&what=config`,
-      );
-      setConfigText(JSON.stringify(d.config ?? {}, null, 2));
+      const base = `/api/admin/tenants/extensions?tenant=${encodeURIComponent(effTenant)}&kind=${kind === "skills" ? "skills" : "plugins"}&id=${encodeURIComponent(id)}`;
+      const d = await adminFetch<{ config: Record<string, unknown> }>(`${base}&what=config`);
+      const cfg = d.config ?? {};
+      setConfigText(JSON.stringify(cfg, null, 2));
+      if (kind === "plugins") {
+        try {
+          const m = await adminFetch<{ meta: { hints: Record<string, { label?: string; help?: string; sensitive?: boolean; placeholder?: string }> } }>(`${base}&what=meta`);
+          const sens: Record<string, { label?: string; help?: string; sensitive?: boolean; placeholder?: string }> = {};
+          for (const [k, v] of Object.entries(m.meta?.hints || {})) if (v?.sensitive) sens[k] = v;
+          setPluginHints(sens);
+          const bound: Record<string, string> = {};
+          for (const k of Object.keys(sens)) {
+            const v = readPath(cfg, k);
+            if (typeof v === "string" && /^\$\{[A-Z][A-Z0-9_]*\}$/.test(v.trim())) bound[k] = v.trim();
+          }
+          setPluginBound(bound);
+          if (!Object.keys(sens).length) setConfigMode("json");
+        } catch {
+          setConfigMode("json"); // 容器离线或插件无 hints → 退回 JSON 全文
+        }
+      }
     } catch (e) {
       setConfigErr((e as Error).message);
     } finally {
       setConfigLoading(false);
+    }
+  };
+
+  /** 插件密钥表单保存：新值 → 凭据库（加密）+ 配置只写 ${NAME} 引用 → 重建容器注入 env */
+  const savePluginSecrets = async () => {
+    if (!configItem) return;
+    const id = configItem.id || configItem.name;
+    setConfigSaving(true);
+    setConfigErr("");
+    try {
+      // 重新拉一次最新 config，避免覆盖其他管理员的改动
+      const d = await adminFetch<{ config: Record<string, unknown> }>(
+        `/api/admin/tenants/extensions?tenant=${encodeURIComponent(effTenant)}&kind=plugins&id=${encodeURIComponent(id)}&what=config`,
+      );
+      const cfg = JSON.parse(JSON.stringify(d.config ?? {})) as Record<string, any>;
+      const refs: string[] = [];
+      for (const [path, hint] of Object.entries(pluginHints)) {
+        const val = (pluginValues[path] || "").trim();
+        if (!val) continue;
+        const env = guessEnvName(id, path, hint.help);
+        const list = await adminFetch<{ secrets: Array<{ id: number; name: string }> }>("/api/admin/secrets");
+        const cur = list.secrets.find((s) => s.name === env);
+        await adminFetch("/api/admin/secrets", {
+          body: cur
+            ? { id: cur.id, value: val, category: "plugin", note: `插件 ${id} · ${path}` }
+            : { name: env, value: val, category: "plugin", note: `插件 ${id} · ${path}` },
+        });
+        writePath(cfg, path, `\${${env}}`);
+        refs.push(`${path} → \${${env}}`);
+      }
+      await adminFetch("/api/admin/tenants/extensions", {
+        body: { tenant: effTenant, kind: "plugins", id, config: cfg, restart: "never" },
+      });
+      setConfigItem(null);
+      setMsg(refs.length ? `已写入密钥引用：${refs.join("；")}；正在重建容器注入环境变量…` : "配置已保存（无新增密钥）");
+      if (refs.length) {
+        const r = await adminFetch<{ applied: string[]; skipped: string[]; failed: Array<{ id: string; error: string }> }>("/api/admin/secrets", {
+          body: { action: "apply", tenant: effTenant },
+        });
+        setMsg(
+          `完成：${r.applied.length ? "容器已重建并注入密钥" : "容器已含所需环境变量"}` +
+            (r.failed.length ? `（失败：${r.failed.map((f) => `${f.id}: ${f.error}`).join("；")}）` : ""),
+        );
+        await load(effTenant, kind);
+      }
+    } catch (e) {
+      setConfigErr((e as Error).message);
+    } finally {
+      setConfigSaving(false);
     }
   };
 
@@ -363,6 +535,60 @@ export function TenantExtensionManager({ tenant }: { tenant: string }) {
       setConfigErr((e as Error).message);
     } finally {
       setConfigSaving(false);
+    }
+  };
+
+  // ---------- 技能密钥绑定 ----------
+  const openSecretBind = async (item: Item) => {
+    setSecretItem(item);
+    setSecretErr("");
+    setSecretInputs({});
+    setSecretKnown({});
+    try {
+      const l = await adminFetch<{ secrets: Array<{ name: string }> }>("/api/admin/secrets");
+      const known: Record<string, boolean> = {};
+      for (const n of needEnvs(item)) known[n] = l.secrets.some((s) => s.name === n);
+      setSecretKnown(known);
+    } catch {
+      // 凭据库不可用时不阻塞弹窗
+    }
+  };
+
+  const saveSecretBind = async () => {
+    if (!secretItem) return;
+    const entries = Object.entries(secretInputs).filter(([, v]) => v.trim());
+    setSecretSaving(true);
+    setSecretErr("");
+    try {
+      const l = await adminFetch<{ secrets: Array<{ id: number; name: string }> }>("/api/admin/secrets");
+      let n = 0;
+      for (const [name, value] of entries) {
+        const cur = l.secrets.find((s) => s.name === name);
+        await adminFetch("/api/admin/secrets", {
+          body: cur
+            ? { id: cur.id, value: value.trim(), category: "skill", note: `技能 ${secretItem.name}` }
+            : { name, value: value.trim(), category: "skill", note: `技能 ${secretItem.name}` },
+        });
+        n++;
+      }
+      setSecretItem(null);
+      if (!n) {
+        setMsg("未填写新密钥（已有凭据保持生效）");
+        return;
+      }
+      setMsg(`已保存 ${n} 个密钥，正在重建容器注入环境变量…`);
+      const r = await adminFetch<{ applied: string[]; failed: Array<{ id: string; error: string }> }>("/api/admin/secrets", {
+        body: { action: "apply", tenant },
+      });
+      setMsg(
+        `完成：${r.applied.length ? "容器已重建并注入密钥" : "容器已含所需环境变量"}` +
+          (r.failed.length ? `（失败：${r.failed.map((f) => `${f.id}: ${f.error}`).join("；")}）` : ""),
+      );
+      await load(effTenant, kind);
+    } catch (e) {
+      setSecretErr((e as Error).message);
+    } finally {
+      setSecretSaving(false);
     }
   };
 
@@ -403,20 +629,35 @@ export function TenantExtensionManager({ tenant }: { tenant: string }) {
         </div>
         {kind !== "tools" && (
           <div className="flex overflow-hidden rounded-lg border border-gray-200">
-            {(["installed", "hub"] as const).map((v) => (
+            {(["installed", "hub", "secrets"] as const).map((v) => (
               <button
                 key={v}
                 disabled={v === "hub" && isAll}
-                title={v === "hub" && isAll ? "广场安装/卸载需选择具体租户" : undefined}
+                title={
+                  v === "hub" && isAll
+                    ? "广场安装/卸载需选择具体租户"
+                    : v === "secrets"
+                      ? "统一凭据库（技能/插件/MCP 的 API Key，AES-GCM 加密）"
+                      : undefined
+                }
                 onClick={() => setView(v)}
                 className={`px-4 py-2 text-sm font-medium disabled:cursor-not-allowed disabled:opacity-40 ${
                   view === v ? "bg-indigo-600 text-white" : "bg-white text-gray-600 hover:bg-gray-50"
                 }`}
               >
-                {v === "installed" ? "已安装" : "广场"}
+                {v === "installed" ? "已安装" : v === "hub" ? "广场" : "凭据库"}
               </button>
             ))}
           </div>
+        )}
+        {kind === "tools" && (
+          <button
+            onClick={() => setView(view === "secrets" ? "installed" : "secrets")}
+            title="统一凭据库（技能/插件/MCP 的 API Key，AES-GCM 加密）"
+            className={`rounded-lg px-4 py-2 text-sm font-medium ${view === "secrets" ? "bg-indigo-600 text-white" : "bg-white text-gray-600 ring-1 ring-gray-200 hover:bg-gray-50"}`}
+          >
+            {view === "secrets" ? "返回工具" : "凭据库"}
+          </button>
         )}
         {view === "installed" && kind !== "tools" && (
           <>
@@ -466,8 +707,55 @@ export function TenantExtensionManager({ tenant }: { tenant: string }) {
       )}
 
       {/* ---------- 工具（并入本页统一管理） ---------- */}
-      {kind === "tools" && (
+      {kind === "tools" && view !== "secrets" && (
         <TenantToolsPanel tenantId={effTenant} isAll={isAll} templateId={effTenant} restart="if-running" />
+      )}
+
+      {/* ---------- 凭据库（全局资源，不受租户选择器影响） ---------- */}
+      {view === "secrets" && <TenantSecretManager />}
+
+      {/* ---------- 多选批量条 ---------- */}
+      {view === "installed" && kind !== "tools" && selected.size > 0 && (
+        <div className="flex flex-wrap items-center gap-3 rounded-xl border border-indigo-200 bg-indigo-50 px-4 py-2.5">
+          <span className="text-sm font-medium text-indigo-800">已选 {selected.size} 项</span>
+          <button
+            disabled={batchBusy}
+            onClick={() => bulkSet(true)}
+            className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-emerald-700 disabled:opacity-50"
+          >
+            批量启用
+          </button>
+          <button
+            disabled={batchBusy}
+            onClick={() => bulkSet(false)}
+            className="rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-rose-700 disabled:opacity-50"
+          >
+            批量禁用
+          </button>
+          {!isAll && (
+            <button
+              disabled={batchBusy}
+              onClick={async () => {
+                const r = await adminFetch<{ secrets: Array<{ name: string }> }>("/api/admin/secrets");
+                const names = r.secrets.map((s) => s.name);
+                setMsg(
+                  names.length
+                    ? `凭据库现有：${names.join("、")}（已启用凭据会自动注入容器；插件字段引用需在单条「配置」里绑定）`
+                    : "凭据库为空，请到「凭据库」页新建，或点单条条目的「配置」自动创建",
+                );
+              }}
+              className="rounded-lg bg-white px-3 py-1.5 text-xs font-medium text-indigo-700 ring-1 ring-indigo-200 hover:bg-indigo-100"
+            >
+              查看可用凭据
+            </button>
+          )}
+          <span className="text-xs text-indigo-500">
+            {isAll ? "批量修改仅改本地开关图，保存为模板后生效" : "批量开关 = 一次写配置、一次重启"}
+          </span>
+          <button onClick={() => setSelected(new Set())} className="ml-auto text-xs text-gray-500 hover:underline">
+            清除选择
+          </button>
+        </div>
       )}
 
       {running === false && view === "installed" && kind !== "tools" && (
@@ -488,15 +776,36 @@ export function TenantExtensionManager({ tenant }: { tenant: string }) {
       {/* ---------- 已安装 ---------- */}
       {view === "installed" && kind !== "tools" && (
         <div className="rounded-2xl bg-white shadow-sm ring-1 ring-gray-100">
-          <div className="border-b border-gray-100 px-4 py-3 text-xs text-gray-400">
-            {loading
-              ? "加载清单中…"
-              : `共 ${items.length} 项，显示 ${filtered.length} 项（已启用 ${items.filter((x) => x.enabled).length}）`}
+          <div className="flex items-center justify-between border-b border-gray-100 px-4 py-3 text-xs text-gray-400">
+            <span>
+              {loading
+                ? "加载清单中…"
+                : `共 ${items.length} 项，显示 ${filtered.length} 项（已启用 ${items.filter((x) => x.enabled).length}）`}
+            </span>
+            <label className="flex cursor-pointer items-center gap-1.5 text-gray-500">
+              <input
+                type="checkbox"
+                checked={paged.length > 0 && paged.every((x) => selected.has(kind === "skills" ? x.name : x.id || x.name))}
+                onChange={(e) => {
+                  setSelected((prev) => {
+                    const next = new Set(prev);
+                    for (const x of paged) {
+                      const id = kind === "skills" ? x.name : x.id || x.name;
+                      if (e.target.checked) next.add(id);
+                      else next.delete(id);
+                    }
+                    return next;
+                  });
+                }}
+              />
+              本页全选
+            </label>
           </div>
           <table className="w-full text-left text-sm">
             <thead>
               <tr className="border-b border-gray-100 text-xs text-gray-400">
-                <th className="px-4 py-2 font-medium">名称</th>
+                <th className="w-10 px-3 py-2 font-medium" />
+                <th className="px-4 py-2 font-medium">名称 / 依赖</th>
                 <th className="hidden px-4 py-2 font-medium lg:table-cell">描述</th>
                 <th className="hidden px-4 py-2 font-medium md:table-cell">来源</th>
                 <th className="px-4 py-2 text-right font-medium">状态</th>
@@ -507,8 +816,25 @@ export function TenantExtensionManager({ tenant }: { tenant: string }) {
               {paged.map((x) => {
                 const id = kind === "skills" ? x.name : x.id || x.name;
                 const enabled = isAll ? (policyMap[id] ?? x.enabled) : x.enabled;
+                const miss = x.missing;
+                const hasMiss = !!miss && Boolean(miss.env?.length || miss.bins?.length || miss.anyBins?.length || miss.os?.length || miss.config?.length);
+                const needEnv = kind === "skills" ? needEnvs(x) : [];
                 return (
-                  <tr key={id} className="border-b border-gray-50 hover:bg-gray-50/50">
+                  <tr key={id} className={`border-b border-gray-50 hover:bg-gray-50/50 ${selected.has(id) ? "bg-indigo-50/40" : ""}`}>
+                    <td className="px-3 py-2.5 align-top">
+                      <input
+                        type="checkbox"
+                        checked={selected.has(id)}
+                        onChange={(e) =>
+                          setSelected((prev) => {
+                            const next = new Set(prev);
+                            if (e.target.checked) next.add(id);
+                            else next.delete(id);
+                            return next;
+                          })
+                        }
+                      />
+                    </td>
                     <td className="px-4 py-2.5">
                       <div className="flex items-center gap-2">
                         {x.emoji && <span>{x.emoji}</span>}
@@ -519,11 +845,40 @@ export function TenantExtensionManager({ tenant }: { tenant: string }) {
                           </div>
                         </div>
                         {kind === "skills" && x.eligible === false && (
-                          <span className="rounded bg-gray-100 px-1.5 py-0.5 text-xs text-gray-500" title="依赖缺失（缺 CLI/API Key 等），暂不可用">
+                          <span className="rounded bg-gray-100 px-1.5 py-0.5 text-xs text-gray-500" title="依赖缺失，暂不可用">
                             依赖未就绪
                           </span>
                         )}
                       </div>
+                      {hasMiss && (
+                        <div className="mt-1 flex flex-wrap gap-1">
+                          {miss?.env?.map((e) => (
+                            <span key={e} className="rounded bg-rose-50 px-1.5 py-0.5 text-[11px] text-rose-600">
+                              缺 Key：{e}
+                            </span>
+                          ))}
+                          {miss?.bins?.map((b) => (
+                            <span key={b} className="rounded bg-gray-100 px-1.5 py-0.5 text-[11px] text-gray-500">
+                              缺命令：{b}
+                            </span>
+                          ))}
+                          {miss?.anyBins?.length ? (
+                            <span className="rounded bg-gray-100 px-1.5 py-0.5 text-[11px] text-gray-500">
+                              缺其一：{miss.anyBins.join(" / ")}
+                            </span>
+                          ) : null}
+                          {miss?.os?.length ? (
+                            <span className="rounded bg-amber-50 px-1.5 py-0.5 text-[11px] text-amber-600">
+                              仅 {miss.os.join(" / ")}
+                            </span>
+                          ) : null}
+                          {miss?.config?.length ? (
+                            <span className="rounded bg-gray-100 px-1.5 py-0.5 text-[11px] text-gray-500">
+                              需配置：{miss.config.join("、")}
+                            </span>
+                          ) : null}
+                        </div>
+                      )}
                     </td>
                     <td className="hidden max-w-md px-4 py-2.5 lg:table-cell">
                       <span className="line-clamp-2 text-xs text-gray-500">{x.description}</span>
@@ -551,12 +906,22 @@ export function TenantExtensionManager({ tenant }: { tenant: string }) {
                     </td>
                     <td className="px-4 py-2.5 text-right">
                       <div className="flex items-center justify-end gap-2 whitespace-nowrap">
+                        {!isAll && kind === "skills" && needEnv.length > 0 && (
+                          <button
+                            disabled={busy === id}
+                            onClick={() => openSecretBind(x)}
+                            className="text-xs text-rose-600 hover:underline disabled:opacity-50"
+                            title={"绑定密钥（存入凭据库并注入容器环境变量）"}
+                          >
+                            绑定密钥
+                          </button>
+                        )}
                         {!isAll && (
                           <button
                             disabled={busy === id}
                             onClick={() => openConfig(x)}
                             className="text-xs text-indigo-600 hover:underline disabled:opacity-50"
-                            title={kind === "skills" ? "编辑技能条目（skills.entries）" : "编辑插件配置段（plugins.entries.config）"}
+                            title={kind === "skills" ? "编辑技能条目（skills.entries）" : "配置插件密钥字段（自动生成表单，写 ${ENV} 引用）"}
                           >
                             配置
                           </button>
@@ -587,7 +952,7 @@ export function TenantExtensionManager({ tenant }: { tenant: string }) {
               })}
               {!loading && filtered.length === 0 && (
                 <tr>
-                  <td colSpan={5} className="px-4 py-10 text-center text-sm text-gray-400">
+                  <td colSpan={6} className="px-4 py-10 text-center text-sm text-gray-400">
                     没有匹配的{kindLabel}
                   </td>
                 </tr>
@@ -730,15 +1095,64 @@ export function TenantExtensionManager({ tenant }: { tenant: string }) {
             <div className="py-10 text-center text-sm text-gray-400">加载配置中…</div>
           ) : (
             <>
-              <textarea
-                value={configText}
-                onChange={(e) => setConfigText(e.target.value)}
-                spellCheck={false}
-                className="block min-h-[280px] w-full resize-y rounded-lg border border-gray-200 bg-gray-50 p-3 font-mono text-xs leading-5 text-gray-800 focus:border-blue-400 focus:outline-none"
-              />
-              <p className="text-xs text-gray-400">
-                JSON 格式；整体替换该段配置。留空对象 {} 或保存 null 表示删除配置段。
-              </p>
+              {kind === "plugins" && Object.keys(pluginHints).length > 0 && (
+                <div className="flex gap-2">
+                  <button
+                    onClick={() => setConfigMode("form")}
+                    className={`rounded-lg px-3 py-1.5 text-xs font-medium ${configMode === "form" ? "bg-indigo-600 text-white" : "bg-white text-gray-600 ring-1 ring-gray-200"}`}
+                  >
+                    密钥字段（推荐）
+                  </button>
+                  <button
+                    onClick={() => setConfigMode("json")}
+                    className={`rounded-lg px-3 py-1.5 text-xs font-medium ${configMode === "json" ? "bg-indigo-600 text-white" : "bg-white text-gray-600 ring-1 ring-gray-200"}`}
+                  >
+                    JSON 全文
+                  </button>
+                </div>
+              )}
+              {kind === "plugins" && configMode === "form" ? (
+                <div className="space-y-3">
+                  <div className="rounded-lg bg-blue-50 px-3 py-2 text-xs text-blue-800">
+                    以下字段由插件声明为敏感（configUiHints.sensitive）。填写后密钥加密存入凭据库，
+                    配置里只写 <code className="rounded bg-white/70 px-1">{"${NAME}"}</code> 引用，由 docker run -e 注入容器（会重建一次容器）。
+                  </div>
+                  {Object.entries(pluginHints).map(([path, hint]) => {
+                    const bound = pluginBound[path];
+                    const env = guessEnvName(configItem?.id || configItem?.name || "", path, hint.help);
+                    return (
+                      <div key={path}>
+                        <label className="mb-1 block text-xs font-medium text-gray-600">{hint.label || path}</label>
+                        <input
+                          type="password"
+                          value={pluginValues[path] || ""}
+                          onChange={(e) => setPluginValues((prev) => ({ ...prev, [path]: e.target.value }))}
+                          placeholder={bound ? `已绑定 ${bound}（留空保持）` : hint.placeholder || `粘贴密钥，将存为 ${env}`}
+                          className="w-full rounded-lg border border-gray-200 px-3 py-2 font-mono text-sm"
+                        />
+                        <p className="mt-1 text-xs text-gray-400">
+                          {hint.help || ""}
+                          {hint.help ? " · " : ""}凭据名 <code className="rounded bg-gray-100 px-1">{env}</code>
+                          {bound ? `（当前引用 ${bound}）` : ""}
+                        </p>
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : (
+                <>
+                  <textarea
+                    value={configText}
+                    onChange={(e) => setConfigText(e.target.value)}
+                    spellCheck={false}
+                    className="block min-h-[280px] w-full resize-y rounded-lg border border-gray-200 bg-gray-50 p-3 font-mono text-xs leading-5 text-gray-800 focus:border-blue-400 focus:outline-none"
+                  />
+                  <p className="text-xs text-gray-400">
+                    JSON 格式；整体替换该段配置。留空对象 {} 或保存 null 表示删除配置段。
+                    密钥请写 <code className="rounded bg-gray-100 px-1">{"${ENV_NAME}"}</code> 引用凭据库，不要写明文。
+                  </p>
+                </>
+              )}
               <div className="flex justify-end gap-2">
                 <button
                   onClick={() => setConfigItem(null)}
@@ -748,14 +1162,76 @@ export function TenantExtensionManager({ tenant }: { tenant: string }) {
                 </button>
                 <button
                   disabled={configSaving}
-                  onClick={saveConfig}
+                  onClick={kind === "plugins" && configMode === "form" ? savePluginSecrets : saveConfig}
                   className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50"
                 >
-                  {configSaving ? "保存中…" : "保存配置"}
+                  {configSaving ? "保存中…" : kind === "plugins" && configMode === "form" ? "保存并注入容器" : "保存配置"}
                 </button>
               </div>
             </>
           )}
+        </div>
+      </Modal>
+
+      {/* ---------- 技能密钥绑定弹窗（2026-12-01） ---------- */}
+      <Modal
+        open={!!secretItem}
+        onClose={() => setSecretItem(null)}
+        title={`绑定密钥：${secretItem?.name ?? ""}`}
+        maxWidth="max-w-xl"
+      >
+        <div className="space-y-3">
+          {secretErr && <div className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-600">{secretErr}</div>}
+          <div className="rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800">
+            该技能在容器内声明了下列环境变量依赖。填写后加密存入凭据库并重建容器注入（约 10–30 秒），
+            重新加载清单后「缺 Key」标记会消失。
+          </div>
+          {(secretItem ? needEnvs(secretItem) : []).map((env) => (
+            <div key={env}>
+              <label className="mb-1 flex items-center gap-2 text-xs font-medium text-gray-600">
+                <code className="rounded bg-gray-100 px-1.5 py-0.5">{env}</code>
+                {secretKnown[env] && (
+                  <span className="rounded bg-emerald-50 px-1.5 py-0.5 text-[11px] text-emerald-600">凭据已存在，留空保持</span>
+                )}
+              </label>
+              <input
+                type="password"
+                value={secretInputs[env] || ""}
+                onChange={(e) => setSecretInputs((prev) => ({ ...prev, [env]: e.target.value }))}
+                placeholder={secretKnown[env] ? "••••••（不修改请留空）" : "粘贴密钥"}
+                className="w-full rounded-lg border border-gray-200 px-3 py-2 font-mono text-sm"
+              />
+            </div>
+          ))}
+          {secretItem && needEnvs(secretItem).length === 0 && (
+            <p className="text-xs text-gray-400">该技能未声明环境变量依赖。</p>
+          )}
+          <div className="flex items-center justify-between pt-1">
+            <button
+              onClick={() => {
+                setSecretItem(null);
+                setView("secrets");
+              }}
+              className="text-xs text-indigo-600 hover:underline"
+            >
+              到凭据库管理
+            </button>
+            <div className="flex gap-2">
+              <button
+                onClick={() => setSecretItem(null)}
+                className="rounded-lg bg-gray-100 px-4 py-2 text-sm font-medium text-gray-600 hover:bg-gray-200"
+              >
+                取消
+              </button>
+              <button
+                disabled={secretSaving}
+                onClick={saveSecretBind}
+                className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50"
+              >
+                {secretSaving ? "保存中…" : "保存并注入"}
+              </button>
+            </div>
+          </div>
         </div>
       </Modal>
     </div>

@@ -287,6 +287,22 @@ model AgentTemplate {
   @@map("agent_template")
 }
 
+/// 统一凭据库（2026-12-01）：技能/插件/MCP 需要的 API Key 等环境变量。
+/// 值 AES-256-GCM 加密存储（密钥 PANEL_SECRET_KEY）；容器创建/重建时经
+/// docker run -e 注入，配置文件只写 "${NAME}" 引用，绝不落明文。
+model OcSecret {
+  id        Int      @id @default(autoincrement())
+  name      String   @unique @db.VarChar(128) // 容器环境变量名（[A-Z][A-Z0-9_]*）
+  valueEnc  String   @map("value_enc") @db.Text // v1:iv:tag:cipher（base64）
+  category  String   @default("custom") @db.VarChar(32) // skill | plugin | mcp | custom
+  note      String?  @db.VarChar(500)
+  enabled   Boolean  @default(true)
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@map("oc_secret")
+}
+
 /// 租户同步状态：对账结果 + 最后成功同步的模板版本
 model OcTenantSync {
   id              Int       @id @default(autoincrement())

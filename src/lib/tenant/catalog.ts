@@ -268,6 +268,44 @@ export async function containerHasProviderEnv(name: string): Promise<boolean> {
 }
 
 /**
+ * 租户容器需注入的全部环境变量：模型密钥（OC_MODEL_*）+ 凭据库（oc_secret 启用项）。
+ * 两者同名不同值视为配置冲突直接报错（同名同值去重）。
+ * 值即明文，只用于 docker run -e，禁止写配置/日志。
+ */
+export async function tenantEnvList(): Promise<Array<[string, string]>> {
+  const { secretEnvList } = await import("./secrets");
+  const all = [...(await providerEnvList()), ...(await secretEnvList())];
+  const map = new Map<string, string>();
+  for (const [k, v] of all) {
+    const prev = map.get(k);
+    if (prev !== undefined && prev !== v) {
+      throw new Error(`环境变量 ${k} 在模型目录与凭据库中取值冲突，请改名后再下发`);
+    }
+    map.set(k, v);
+  }
+  return [...map.entries()];
+}
+
+/** docker run 参数：-e NAME=VALUE ...（创建/重建租户容器时注入模型密钥 + 凭据库） */
+export async function tenantEnvArgs(): Promise<string[]> {
+  return (await tenantEnvList()).flatMap(([k, v]) => ["-e", `${k}=${v}`]);
+}
+
+/** 容器当前 env 是否已含全部所需变量（决定 restart 即可，还是必须重建注入） */
+export async function containerHasTenantEnv(name: string): Promise<boolean> {
+  const need = (await tenantEnvList()).map(([k]) => k);
+  if (!need.length) return true;
+  const { code, stdout } = await run(
+    "docker",
+    ["inspect", "-f", "{{range .Config.Env}}{{println .}}{{end}}", name],
+    30_000,
+  );
+  if (code !== 0) return false;
+  const have = new Set(stdout.split("\n").map((l) => l.split("=")[0]));
+  return need.every((k) => have.has(k));
+}
+
+/**
  * models.providers.<id>.apiKey 是否已是密钥引用（"${OC_MODEL_...}" 模板 / SecretRef 对象）。
  * 用于拦截明文密钥再次写进配置/模板。
  */
@@ -337,9 +375,9 @@ export async function applyModelsToTenant(tenantId: string, restart = true): Pro
     const state = await run("docker", ["inspect", "-f", "{{.State.Running}}", name]);
     if (state.code === 0) {
       // apiKey 是 env 引用：docker restart 补不了环境变量，容器缺变量时必须重建注入
-      if (!(await containerHasProviderEnv(name))) {
+      if (!(await containerHasTenantEnv(name))) {
         await rebuildTenantImage(tenantId, await activeImage());
-        return "applied+recreated（已注入模型密钥环境变量）";
+        return "applied+recreated（已注入模型/凭据环境变量）";
       }
       await run("docker", ["restart", name], 90_000);
       await waitForGateway(resolveContainerIp(tenant), 18789, 120_000);
@@ -425,8 +463,8 @@ export async function rebuildTenantImage(tenantId: string, image: string): Promi
       "--network", tenantNetName(tenantId),
       "--ip", resolveContainerIp(tenant),
       "-v", `${stateDir}:/home/node/.openclaw`,
-      // 模型密钥只经 env 注入，不落配置文件（2026-11-30）
-      ...(await providerEnvArgs()),
+      // 模型密钥 + 凭据库只经 env 注入，不落配置文件（2026-12-01）
+      ...(await tenantEnvArgs()),
       image,
     ],
     180_000, // 首次可能拉镜像，放宽超时

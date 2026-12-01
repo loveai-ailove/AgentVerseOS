@@ -9,6 +9,8 @@ import { adminFetch } from "@/lib/tenant/api-client";
  * - custom：完全白名单（勾选工具）
  * - alsoAllow / deny：逗号分隔，对所有 profile 生效
  * - 联网：web search / web fetch 三态（未设置/开/关）
+ * 2026-12-01 改版：工具按分组卡片展示「名称 + id + 完整描述」，支持搜索与
+ * 「仅当前预设 / 全部工具」切换（原先只列 id 标签，描述藏在 title 里不可读）。
  * @param isAll 「所有租户」= 模板修改模式：读写都走 __all__（API 映射模板 tools.* 段）
  * @param templateId 兼容参数（模板模式下不再需要播种租户，保留签名不变）
  * @param onSaved 保存成功回调（用于刷新同步状态）
@@ -43,6 +45,11 @@ export function TenantToolsPanel({
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [msg, setMsg] = useState("");
+
+  // 展示状态（2026-12-01）：搜索 / 视图 / 分组折叠
+  const [q, setQ] = useState("");
+  const [onlyPreset, setOnlyPreset] = useState(true);
+  const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
 
   const load = useCallback(async () => {
     if (!tenantId) return;
@@ -91,16 +98,47 @@ export function TenantToolsPanel({
     };
   }, [tenantId]);
 
-  // 当前 profile 包含的工具（只读展示；custom 模式 = 白名单勾选源）
   const allTools = useMemo(
     () => (catalog ? catalog.sections.flatMap((s) => s.tools) : []),
     [catalog],
   );
-  const profileTools = useMemo(() => {
-    if (!catalog || profile === "custom") return [];
-    const ids = new Set(catalog.profileTools?.[profile] ?? []);
-    return allTools.filter((t) => ids.has(t.id));
-  }, [catalog, profile, allTools]);
+  const presetIds = useMemo(
+    () => new Set(catalog?.profileTools?.[profile] ?? []),
+    [catalog, profile],
+  );
+  const isCustom = profile === "custom";
+
+  // 展示用分组：custom 模式恒为全部工具（勾选源）；其他模式默认只显示当前预设内
+  const showAll = !onlyPreset || isCustom;
+  const sections = useMemo(() => {
+    if (!catalog) return [];
+    const kw = q.trim().toLowerCase();
+    return catalog.sections
+      .map((s) => {
+        const matched = s.tools.filter((t) => {
+          if (!showAll && !presetIds.has(t.id)) return false;
+          if (!kw) return true;
+          return (
+            t.id.toLowerCase().includes(kw) ||
+            t.label.toLowerCase().includes(kw) ||
+            t.description.toLowerCase().includes(kw)
+          );
+        });
+        return { ...s, tools: matched, total: s.tools.length, inPreset: s.tools.filter((t) => presetIds.has(t.id)).length };
+      })
+      .filter((s) => s.tools.length > 0 || (showAll && s.total > 0 && !q.trim()));
+  }, [catalog, showAll, presetIds, q]);
+
+  const shownCount = sections.reduce((n, s) => n + s.tools.length, 0);
+
+  const toggleCollapse = (id: string) => {
+    setCollapsed((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
 
   const toggleAllow = (id: string) => {
     setAllow((prev) => {
@@ -191,72 +229,111 @@ export function TenantToolsPanel({
               {curOpt && <span className="text-xs text-gray-400">{curOpt.hint}</span>}
             </div>
 
-            {/* 每个 profile 都展示包含的工具清单（只读） */}
+            {/* 工具清单：分组卡片 + 描述（2026-12-01 改版） */}
             <div className="mt-4">
-              <div className="mb-2 flex items-baseline gap-2">
+              <div className="mb-2 flex flex-wrap items-center gap-3">
                 <span className="text-sm font-medium text-gray-700">
-                  {profile === "custom" ? "白名单工具（勾选可用）" : "该预设包含的工具"}
+                  {isCustom ? "白名单工具（勾选可用）" : "工具清单"}
                 </span>
                 <span className="text-xs text-gray-400">
-                  {profile === "custom"
-                    ? `已选 ${allow.size} 项；清单来自容器内置 tool-catalog（随镜像版本一致）`
-                    : `${profileTools.length} 项（只读，来自容器内置 tool-catalog）`}
+                  {isCustom
+                    ? `已选 ${allow.size} 项`
+                    : `当前预设 ${presetIds.size} 项 / 全部 ${allTools.length} 项`}
+                  {` · 共 ${catalog?.sections.length ?? 0} 组，显示 ${shownCount} 项`}
                 </span>
+                <input
+                  value={q}
+                  onChange={(e) => setQ(e.target.value)}
+                  placeholder="搜索名称 / 用途 / id"
+                  className="w-56 rounded-lg border border-gray-200 px-3 py-1.5 text-xs"
+                />
+                {!isCustom && (
+                  <label className="flex items-center gap-1.5 text-xs text-gray-600">
+                    <input type="checkbox" checked={onlyPreset} onChange={(e) => setOnlyPreset(e.target.checked)} />
+                    仅看当前预设内
+                  </label>
+                )}
               </div>
+
               {catalogErr ? (
                 <div className="rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-700">
                   工具目录加载失败：{catalogErr}（需任一容器在线）
                 </div>
               ) : !catalog ? (
                 <div className="rounded-lg bg-gray-50 px-3 py-2 text-xs text-gray-400">工具目录加载中…</div>
-              ) : profile === "custom" ? (
-                <div className="max-h-72 space-y-3 overflow-y-auto rounded-lg border border-gray-100 p-3">
-                  {catalog.sections.map((s) => {
-                    const tools = s.tools;
+              ) : (
+                <div className="max-h-[520px] space-y-2 overflow-y-auto pr-1">
+                  {sections.map((s) => {
+                    const isCollapsed = collapsed.has(s.id);
                     return (
-                      <div key={s.id}>
-                        <div className="mb-1 text-xs font-medium text-gray-500">{s.label}</div>
-                        <div className="grid grid-cols-1 gap-1 sm:grid-cols-2 lg:grid-cols-3">
-                          {tools.map((t) => (
-                            <label key={t.id} className="flex cursor-pointer items-start gap-2 rounded px-1.5 py-0.5 text-xs hover:bg-gray-50" title={t.description}>
-                              <input
-                                type="checkbox"
-                                checked={allow.has(t.id)}
-                                onChange={() => toggleAllow(t.id)}
-                                className="mt-0.5"
-                              />
-                              <span>
-                                <span className="font-mono text-gray-700">{t.id}</span>
-                                <span className="text-gray-400"> · {t.label}</span>
-                              </span>
-                            </label>
-                          ))}
-                        </div>
+                      <div key={s.id} className="rounded-xl border border-gray-100">
+                        <button
+                          type="button"
+                          onClick={() => toggleCollapse(s.id)}
+                          className="flex w-full items-center justify-between gap-3 rounded-t-xl bg-gray-50/70 px-3 py-2 text-left hover:bg-gray-100"
+                        >
+                          <span className="flex items-center gap-2">
+                            <span className="text-xs text-gray-400">{isCollapsed ? "▸" : "▾"}</span>
+                            <span className="text-sm font-medium text-gray-700">{s.label}</span>
+                            <span className="text-xs text-gray-400">
+                              本组 {s.total} 项
+                              {!isCustom && s.inPreset !== s.total ? ` · 预设内 ${s.inPreset}` : ""}
+                            </span>
+                          </span>
+                          <span className="text-xs text-gray-400">{s.tools.length} 项显示</span>
+                        </button>
+                        {!isCollapsed && (
+                          <div className="divide-y divide-gray-50">
+                            {s.tools.map((t) => {
+                              const inPreset = presetIds.has(t.id);
+                              return (
+                                <div key={t.id} className="flex items-start gap-3 px-3 py-2 hover:bg-gray-50/60">
+                                  {isCustom && (
+                                    <input
+                                      type="checkbox"
+                                      checked={allow.has(t.id)}
+                                      onChange={() => toggleAllow(t.id)}
+                                      className="mt-1"
+                                    />
+                                  )}
+                                  <div className="min-w-0 flex-1">
+                                    <div className="flex flex-wrap items-center gap-2">
+                                      <span className="text-sm font-medium text-gray-800">{t.label || t.id}</span>
+                                      <code className="rounded bg-gray-100 px-1.5 py-0.5 font-mono text-[11px] text-gray-500">{t.id}</code>
+                                      {!isCustom && (
+                                        <span
+                                          className={`rounded px-1.5 py-0.5 text-[11px] ${
+                                            inPreset ? "bg-emerald-50 text-emerald-600" : "bg-gray-100 text-gray-400"
+                                          }`}
+                                        >
+                                          {inPreset ? "预设内" : "预设外"}
+                                        </span>
+                                      )}
+                                    </div>
+                                    {t.description ? (
+                                      <p className="mt-0.5 text-xs leading-5 text-gray-500">{t.description}</p>
+                                    ) : (
+                                      <p className="mt-0.5 text-xs text-gray-300">（该工具未提供描述）</p>
+                                    )}
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
                       </div>
                     );
                   })}
-                </div>
-              ) : (
-                <div className="max-h-72 space-y-3 overflow-y-auto rounded-lg border border-gray-100 p-3">
-                  {catalog.sections
-                    .map((s) => ({ ...s, tools: s.tools.filter((t) => (catalog.profileTools?.[profile] ?? []).includes(t.id)) }))
-                    .filter((s) => s.tools.length)
-                    .map((s) => (
-                      <div key={s.id}>
-                        <div className="mb-1 text-xs font-medium text-gray-500">
-                          {s.label} <span className="text-gray-300">（{s.tools.length}）</span>
-                        </div>
-                        <div className="flex flex-wrap gap-1.5">
-                          {s.tools.map((t) => (
-                            <span key={t.id} className="rounded bg-gray-100 px-1.5 py-0.5 font-mono text-xs text-gray-600" title={t.description}>
-                              {t.id}
-                            </span>
-                          ))}
-                        </div>
-                      </div>
-                    ))}
+                  {sections.length === 0 && (
+                    <div className="rounded-lg bg-gray-50 px-3 py-6 text-center text-xs text-gray-400">
+                      {q.trim() ? "没有匹配的工具（可取消「仅看当前预设内」再搜）" : "当前预设未包含工具"}
+                    </div>
+                  )}
                 </div>
               )}
+              <p className="mt-2 text-xs text-gray-400">
+                清单与描述来自容器内置 tool-catalog（随镜像版本一致）；「预设外」工具可通过下方 alsoAllow 追加放行。
+              </p>
             </div>
           </div>
 

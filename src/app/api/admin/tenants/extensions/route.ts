@@ -14,11 +14,13 @@ import {
 import {
   bulkApply,
   getPluginConfig,
+  getPluginMeta,
   getSkillConfig,
   listPlugins,
   listSkills,
   savePluginConfig,
   saveSkillConfig,
+  setExtensionsEnabled,
   setPluginEnabled,
   setSkillEnabled,
   type BulkResult,
@@ -37,8 +39,10 @@ function parseRestart(v: unknown): ConfigRestartMode {
  * GET ?tenant=__all__&kind= → 清单取第一个运行中容器的 CLI，开关状态改为模板值
  *   （模板未显式设置的条目保持清单实际值）
  * GET ?tenant=&kind=&id=&what=config → { config }  读插件/技能额外配置
+ * GET ?tenant=&kind=&id=&what=meta   → { meta }    插件可配置字段提示（sensitive 自动识别密钥字段）
  * POST { tenant:"__all__", kind, entries: { id: bool } } → 整图写入模板开关（新版本，不碰容器）
  * POST { tenant, kind, id, enabled, restart } → { status }  单租户开关
+ * POST { tenant, kind, batch: { id: bool }, restart } → { status }  批量开关（一次写配置+一次重启）
  * POST { tenantIds:[...], kind, id, enabled, restart } → { applied, failed }  批量
  * POST { tenant, kind, id, config, restart } → { status }  保存额外配置（整体替换）
  */
@@ -49,6 +53,14 @@ export async function GET(request: Request) {
     const tenant = String(params.get("tenant") || "").trim();
     const kind = String(params.get("kind") || "plugins").trim();
     if (!tenant) throw new Error("缺少 tenant 参数");
+    if (params.get("what") === "meta") {
+      const id = String(params.get("id") || "").trim();
+      if (!id) throw new Error("缺少 id 参数");
+      // 模板模式：元信息与清单一致，取第一个运行中容器
+      const who = tenant === TEMPLATE_TENANT_ID ? await pickRunningTenantId() : tenant;
+      if (!who) throw new Error("CONTAINER_NOT_RUNNING");
+      return NextResponse.json({ meta: await getPluginMeta(who, id) });
+    }
     if (params.get("what") === "config") {
       const id = String(params.get("id") || "").trim();
       if (!id) throw new Error("缺少 id 参数");
@@ -117,6 +129,8 @@ export async function POST(request: Request) {
       config?: Record<string, unknown> | null;
       /** 「所有租户」（模板模式）：整图开关 */
       entries?: Record<string, boolean>;
+      /** 批量开关：{ [id]: enabled }（一次写配置 + 一次重启） */
+      batch?: Record<string, boolean>;
       note?: string;
     };
     const kind = body.kind === "skills" ? "skills" : "plugins";
@@ -156,6 +170,22 @@ export async function POST(request: Request) {
         module: "租户管理",
         operType: OperType.UPDATE,
         description: `保存${kind === "skills" ? "技能" : "插件"}配置 ${tenant}:${id}`,
+        request,
+        costTime: Date.now() - t0,
+      });
+      return NextResponse.json({ status });
+    }
+
+    // 批量开关（一次写配置 + 一次重启）
+    if (body.batch && typeof body.batch === "object") {
+      const tenant = String(body.tenant || "").trim();
+      if (!tenant) throw new Error("缺少 tenant");
+      if (tenant === TEMPLATE_TENANT_ID) throw new Error("模板模式请用 entries 整图保存");
+      const status = await setExtensionsEnabled(tenant, kind, body.batch, restart);
+      await logOperation({
+        module: "租户管理",
+        operType: OperType.UPDATE,
+        description: `批量${kind === "skills" ? "技能" : "插件"}开关 ${Object.keys(body.batch).length} 项 @${tenant}`,
         request,
         costTime: Date.now() - t0,
       });
