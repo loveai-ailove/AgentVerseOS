@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { Modal } from "@/components/ui/Modal";
+import { Pagination } from "@/components/ui/Pagination";
 import { adminFetch } from "@/lib/tenant/api-client";
 import { ALL_TENANTS, templateTenant, type TenantOpt } from "./TenantSelector";
 import { TenantToolsPanel } from "./TenantToolsPanel";
@@ -93,6 +94,8 @@ export function TenantExtensionManager({ tenant }: { tenant: string }) {
   const [q, setQ] = useState("");
   const [onlyDisabled, setOnlyDisabled] = useState(false);
   const [page, setPage] = useState(1);
+  /** 每页条数（列表分页条可切） */
+  const [pageSize, setPageSize] = useState(PAGE_SIZE);
   const [error, setError] = useState("");
   const [msg, setMsg] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
@@ -684,9 +687,9 @@ export function TenantExtensionManager({ tenant }: { tenant: string }) {
   const sortRank = (x: Item) => (isOn(x) ? 2 : 0) + (needCfg(x) ? 1 : 0);
   const sorted = [...filtered].sort((a, b) => sortRank(b) - sortRank(a) || a.name.localeCompare(b.name));
   const todoCount = sorted.filter((x) => isOn(x) && needCfg(x)).length;
-  const totalPages = Math.max(1, Math.ceil(sorted.length / PAGE_SIZE));
+  const totalPages = Math.max(1, Math.ceil(sorted.length / pageSize));
   const curPage = Math.min(page, totalPages);
-  const paged = sorted.slice((curPage - 1) * PAGE_SIZE, curPage * PAGE_SIZE);
+  const paged = sorted.slice((curPage - 1) * pageSize, curPage * pageSize);
 
   const kindLabel = kind === "skills" ? "技能" : kind === "plugins" ? "插件" : "工具";
 
@@ -753,7 +756,14 @@ export function TenantExtensionManager({ tenant }: { tenant: string }) {
               className="w-48 rounded-lg border border-gray-200 px-3 py-2 text-sm"
             />
             <label className="flex items-center gap-1.5 text-xs text-gray-600">
-              <input type="checkbox" checked={onlyDisabled} onChange={(e) => setOnlyDisabled(e.target.checked)} />
+              <input
+                type="checkbox"
+                checked={onlyDisabled}
+                onChange={(e) => {
+                  setOnlyDisabled(e.target.checked);
+                  setPage(1);
+                }}
+              />
               只看已禁用
             </label>
             <button
@@ -862,9 +872,7 @@ export function TenantExtensionManager({ tenant }: { tenant: string }) {
             <span>
               {loading
                 ? "加载清单中…"
-                : `共 ${items.length} 项，显示 ${filtered.length} 项（已启用 ${items.filter((x) => isOn(x)).length}${
-                    todoCount ? `，待配置 ${todoCount}` : ""
-                  }）`}
+                : `已启用 ${items.filter((x) => isOn(x)).length}${todoCount ? `，待配置 ${todoCount}` : ""}，共 ${sorted.length} 条`}
             </span>
             <label className="flex cursor-pointer items-center gap-1.5 text-gray-500">
               <input
@@ -1111,29 +1119,17 @@ export function TenantExtensionManager({ tenant }: { tenant: string }) {
               )}
             </tbody>
           </table>
-          {filtered.length > PAGE_SIZE && (
-            <div className="flex items-center justify-between border-t border-gray-100 px-4 py-2 text-sm text-gray-500">
-              <span>
-                第 {curPage} / {totalPages} 页
-              </span>
-              <div className="flex gap-2">
-                <button
-                  disabled={curPage <= 1}
-                  onClick={() => setPage(curPage - 1)}
-                  className="rounded-lg bg-white px-3 py-1 ring-1 ring-gray-200 hover:bg-gray-50 disabled:opacity-40"
-                >
-                  上一页
-                </button>
-                <button
-                  disabled={curPage >= totalPages}
-                  onClick={() => setPage(curPage + 1)}
-                  className="rounded-lg bg-white px-3 py-1 ring-1 ring-gray-200 hover:bg-gray-50 disabled:opacity-40"
-                >
-                  下一页
-                </button>
-              </div>
-            </div>
-          )}
+          <Pagination
+            className="border-t border-gray-100 px-4 py-3"
+            total={sorted.length}
+            page={curPage}
+            pageSize={pageSize}
+            onChange={setPage}
+            onPageSizeChange={(n) => {
+              setPageSize(n);
+              setPage(1);
+            }}
+          />
         </div>
       )}
 
