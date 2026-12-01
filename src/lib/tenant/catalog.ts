@@ -38,12 +38,23 @@ export function maskKey(k: string): string {
 
 export interface ModelItem {
   id: string;
+  code: string;
+  type: string;
   providerId: string;
   modelId: string;
   baseUrl: string;
   api: string;
   displayName: string;
   ctx: number | null;
+  maxResponse: number | null;
+  quoteMaxToken: number | null;
+  maxTemperature: number | null;
+  defaultSystemPrompt: string | null;
+  defaultConfig: string | null;
+  embeddingDimension: number | null;
+  embeddingMaxToken: number | null;
+  remark: string | null;
+  sort: number;
   enabled: boolean;
   isDefault: boolean;
   apiKey: string; // 已掩码
@@ -53,56 +64,171 @@ export async function listModels(): Promise<ModelItem[]> {
   const rows = await prisma.ocModel.findMany({ orderBy: { createdAt: "asc" } });
   return rows.map((m) => ({
     id: m.id,
+    code: m.code,
+    type: m.type,
     providerId: m.providerId,
     modelId: m.modelId,
     baseUrl: m.baseUrl,
     api: m.api,
     displayName: m.displayName,
     ctx: m.ctx,
+    maxResponse: m.maxResponse,
+    quoteMaxToken: m.quoteMaxToken,
+    maxTemperature: m.maxTemperature,
+    defaultSystemPrompt: m.defaultSystemPrompt,
+    defaultConfig: m.defaultConfig,
+    embeddingDimension: m.embeddingDimension,
+    embeddingMaxToken: m.embeddingMaxToken,
+    remark: m.remark,
+    sort: m.sort,
     enabled: m.enabled,
     isDefault: m.isDefault,
     apiKey: maskKey(m.apiKey),
   }));
 }
 
+const normalizeUrl = (u: string) => String(u || "").trim().replace(/\/+$/, "").toLowerCase();
+
+/**
+ * 由 baseUrl 自动派生服务商标识（用户不需要关心 provider）。
+ * - 同一 baseUrl 复用已有 provider（保证同源模型落在同一个 models.providers 下）
+ * - 首次出现时用 host 生成短名（api.deepseek.com → deepseek，IP → 14-23-62-178）
+ * - 短名被不同 baseUrl 占用时追加 -2/-3 后缀
+ */
+async function providerIdForBaseUrl(baseUrl: string): Promise<string> {
+  const norm = normalizeUrl(baseUrl);
+  const rows = await prisma.ocModel.findMany({ select: { providerId: true, baseUrl: true } });
+  const sameUrl = rows.find((r) => normalizeUrl(r.baseUrl) === norm);
+  if (sameUrl) return sameUrl.providerId;
+
+  const host = norm.replace(/^https?:\/\//, "").split("/")[0].split(":")[0];
+  const isIp = /^\d{1,3}(\.\d{1,3}){3}$/.test(host);
+  const bases = (isIp
+    ? [host.replace(/\./g, "-")]
+    : [host.replace(/^(api|www|openapi)\./i, "").split(".")[0], host.replace(/[^a-z0-9]+/gi, "-")]
+  )
+    .map((s) => s.toLowerCase().replace(/^-+|-+$/g, "").slice(0, 40))
+    .filter(Boolean);
+
+  for (const base of bases) {
+    let cand = base;
+    for (let n = 2; n < 50; n += 1) {
+      const clash = rows.filter((r) => r.providerId === cand);
+      if (!clash.length) return cand;
+      if (clash.every((r) => normalizeUrl(r.baseUrl) === norm)) return cand;
+      cand = `${base}-${n}`;
+    }
+  }
+  throw new Error("无法从 Base URL 识别服务商，请手动填写服务商标识（字母/数字，如 szr）");
+}
+
+export const MODEL_TYPES = ["LLM", "EMBEDDING", "RERANK", "STT"] as const;
+
+/**
+ * 保存模型。对外只需 baseUrl + 模型名称（请求模型名）+ api key；
+ * 服务商标识缺省时按 baseUrl 自动派生，主键统一为 `${providerId}/${modelId}`。
+ * 兼容旧调用：只传 id（provider/modelId）且不传 modelId 时按第一个斜杠切分。
+ * @returns 保存后的主键
+ */
 export async function saveModel(input: {
-  id: string;
+  id?: string;
+  providerId?: string;
+  modelId?: string;
+  code?: string;
+  type?: string;
   baseUrl?: string;
   apiKey?: string;
   api?: string;
   displayName?: string;
   ctx?: number | null;
+  maxResponse?: number | null;
+  quoteMaxToken?: number | null;
+  maxTemperature?: number | null;
+  defaultSystemPrompt?: string | null;
+  defaultConfig?: string | null;
+  embeddingDimension?: number | null;
+  embeddingMaxToken?: number | null;
+  remark?: string | null;
+  sort?: number;
   enabled?: boolean;
   isDefault?: boolean;
-}): Promise<void> {
-  const full = String(input.id || "").trim();
-  const slash = full.indexOf("/");
-  if (slash < 1) throw new Error("模型 id 必须为 provider/modelId 格式，如 szr/Qwen3.8");
-  const providerId = full.slice(0, slash);
-  const modelId = full.slice(slash + 1);
+}): Promise<string> {
+  const rawId = String(input.id || "").trim();
+  let providerId = String(input.providerId || "").trim();
+  let modelId = String(input.modelId || "").trim();
+  if (rawId && !modelId) {
+    const slash = rawId.indexOf("/");
+    if (slash < 1) throw new Error("模型 id 必须为 provider/modelId 格式，如 szr/Qwen3.8");
+    if (!providerId) providerId = rawId.slice(0, slash);
+    modelId = rawId.slice(slash + 1);
+  }
+  if (!modelId) throw new Error("缺少模型名称（请求模型名，如 deepseek-chat / qwen-max）");
+  if (/[\s\\]/.test(modelId)) throw new Error("模型名称不能包含空格或反斜杠");
+
   const baseUrl = String(input.baseUrl || "").trim();
   if (!baseUrl) throw new Error("缺少 baseUrl");
+  if (!/^https?:\/\//i.test(baseUrl)) throw new Error("baseUrl 必须以 http(s):// 开头");
+  if (!providerId) providerId = await providerIdForBaseUrl(baseUrl);
+  if (!/^[A-Za-z0-9._-]+$/.test(providerId)) throw new Error("服务商标识只能包含字母、数字、点、下划线和短横线");
+
+  const full = `${providerId}/${modelId}`;
   let apiKey = String(input.apiKey || "");
-  // 前端回传掩码（含 ****）时保留原值
-  if (apiKey.includes("****")) {
+  // 编辑时前端不回传密钥（留空）或回传掩码（含 ****）时，保留库里的原值
+  if (!apiKey || apiKey.includes("****")) {
     const cur = await prisma.ocModel.findUnique({ where: { id: full } });
     if (cur) apiKey = cur.apiKey;
     else throw new Error("新增模型必须提供完整 api key");
   }
   if (!apiKey) throw new Error("缺少 api key");
+
+  const type = String(input.type || "LLM").toUpperCase();
+  if (!(MODEL_TYPES as readonly string[]).includes(type)) throw new Error(`模型类型只能是 ${MODEL_TYPES.join(" / ")}`);
+
+  const code = String(input.code || "").trim() || modelId;
+  if (code.length > 128) throw new Error("模型编码不能超过 128 个字符");
+  const dup = await prisma.ocModel.findFirst({ where: { code, NOT: { id: full } }, select: { id: true } });
+  if (dup) throw new Error(`模型编码「${code}」已被 ${dup.id} 使用，请换一个`);
+
+  let defaultConfig = String(input.defaultConfig ?? "").trim();
+  if (defaultConfig) {
+    try {
+      JSON.parse(defaultConfig);
+    } catch {
+      throw new Error("默认配置 JSON 格式不正确");
+    }
+  } else {
+    defaultConfig = "";
+  }
+
+  const toIntOrNull = (v: number | null | undefined) => (v === null || v === undefined || Number.isNaN(Number(v)) ? null : Math.trunc(Number(v)));
+  const toFloatOrNull = (v: number | null | undefined) => (v === null || v === undefined || Number.isNaN(Number(v)) ? null : Number(v));
+
   const data = {
+    code,
+    type,
     providerId,
     modelId,
     baseUrl,
     apiKey,
     api: String(input.api || "openai-completions"),
     displayName: String(input.displayName || modelId).trim(),
-    ctx: input.ctx ? Number(input.ctx) : null,
+    ctx: toIntOrNull(input.ctx),
+    maxResponse: toIntOrNull(input.maxResponse),
+    quoteMaxToken: toIntOrNull(input.quoteMaxToken),
+    maxTemperature: toFloatOrNull(input.maxTemperature),
+    defaultSystemPrompt: String(input.defaultSystemPrompt ?? "").trim() || null,
+    defaultConfig: defaultConfig || null,
+    embeddingDimension: toIntOrNull(input.embeddingDimension),
+    embeddingMaxToken: toIntOrNull(input.embeddingMaxToken),
+    remark: String(input.remark ?? "").trim() || null,
+    sort: Number(input.sort ?? 0) || 0,
     enabled: input.enabled !== false,
   };
   await prisma.ocModel.upsert({ where: { id: full }, update: data, create: { id: full, ...data } });
-  if (input.isDefault) await setDefaultModel(full);
+  if (input.isDefault === true) await setDefaultModel(full);
+  else if (input.isDefault === false) await prisma.ocModel.updateMany({ where: { id: full, isDefault: true }, data: { isDefault: false } });
   log("模型已保存", full);
+  return full;
 }
 
 /** 设默认主模型（全局唯一）；目标必须存在且启用 */
@@ -112,6 +238,7 @@ export async function setDefaultModel(id: string): Promise<void> {
   const target = await prisma.ocModel.findUnique({ where: { id: full } });
   if (!target) throw new Error(`模型 ${full} 不存在`);
   if (!target.enabled) throw new Error(`模型 ${full} 未启用，不能设为默认`);
+  if (target.type !== "LLM") throw new Error(`模型 ${full} 不是语言模型，不能设为默认主模型`);
   await prisma.$transaction([
     prisma.ocModel.updateMany({ where: { NOT: { id: full } }, data: { isDefault: false } }),
     prisma.ocModel.update({ where: { id: full }, data: { isDefault: true } }),
@@ -136,7 +263,7 @@ export async function buildProvidersFromCatalog(): Promise<{
   mode: string;
   providers: Record<string, unknown>;
 } | null> {
-  const models = await prisma.ocModel.findMany({ where: { enabled: true }, orderBy: { createdAt: "asc" } });
+  const models = await prisma.ocModel.findMany({ where: { enabled: true, type: "LLM" }, orderBy: { createdAt: "asc" } });
   if (!models.length) return null;
   const providers: Record<string, Record<string, unknown>> = {};
   for (const m of models) {
@@ -151,7 +278,7 @@ export async function buildProvidersFromCatalog(): Promise<{
       name: m.displayName,
       input: ["text"],
       contextWindow: m.ctx || 131072,
-      maxTokens: 32768,
+      maxTokens: m.maxResponse || 32768,
       reasoning: true,
     });
   }
@@ -161,8 +288,8 @@ export async function buildProvidersFromCatalog(): Promise<{
 /** 默认主模型：is_default 标记优先，无标记回退第一个启用模型（仅目录非空时调用） */
 export async function defaultPrimaryModelFromCatalog(): Promise<string> {
   const first =
-    (await prisma.ocModel.findFirst({ where: { enabled: true, isDefault: true } })) ||
-    (await prisma.ocModel.findFirst({ where: { enabled: true }, orderBy: { createdAt: "asc" } }));
+    (await prisma.ocModel.findFirst({ where: { enabled: true, isDefault: true, type: "LLM" } })) ||
+    (await prisma.ocModel.findFirst({ where: { enabled: true, type: "LLM" }, orderBy: { createdAt: "asc" } }));
   // 兜底不应发生（调用方先判空），满足类型即可
   return first ? first.id : `${env("TENANT_MODEL_PROVIDER", "szr")}/${env("TENANT_MODEL_ID", "Qwen3.8")}`;
 }
@@ -226,7 +353,7 @@ export function providerEnvRef(providerId: string): string {
  */
 export async function providerEnvList(): Promise<Array<[string, string]>> {
   const rows = await prisma.ocModel.findMany({
-    where: { enabled: true },
+    where: { enabled: true, type: "LLM" },
     orderBy: { createdAt: "asc" },
     select: { providerId: true, apiKey: true },
   });
@@ -443,6 +570,9 @@ export async function setActiveImage(image: string): Promise<string> {
 export async function rebuildTenantImage(tenantId: string, image: string): Promise<void> {
   const tenant = await prisma.tenant.findUnique({ where: { id: tenantId } });
   if (!tenant) throw new Error(`租户 ${tenantId} 不存在`);
+  // 镜像缺失时 docker run 会卡在 pull 上直到 180s 超时，先快速失败
+  const imgProbe = await run("docker", ["image", "inspect", "--format", "{{.Id}}", image], 15_000);
+  if (imgProbe.code !== 0) throw new Error(`镜像 ${image} 不存在：请先 docker pull ${image}（离线环境导入镜像包）后重试`);
   const name = resolveContainerName(tenant);
   const stateDir = await resolveStateDir(tenantId, stateRootDir());
   const cfgPath = path.join(stateDir, "openclaw.json");

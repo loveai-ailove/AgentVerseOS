@@ -8,6 +8,7 @@ interface ModelOpt {
   providerId: string;
   modelId: string;
   displayName: string;
+  type: string;
   enabled: boolean;
   isDefault: boolean;
 }
@@ -52,7 +53,7 @@ export function TenantAgentManager({ tenant }: { tenant: string }) {
       const d = await adminFetch<{ tenants: TenantOpt[] }>("/api/admin/tenants");
       setTenants(d.tenants);
       const m = await adminFetch<{ models: ModelOpt[] }>("/api/admin/tenants/models");
-      setModels(m.models.filter((x) => x.enabled).sort((a, b) => (b.isDefault ? 1 : 0) - (a.isDefault ? 1 : 0)));
+      setModels(m.models.filter((x) => x.enabled && x.type === "LLM").sort((a, b) => (b.isDefault ? 1 : 0) - (a.isDefault ? 1 : 0)));
     } catch (e) {
       setError((e as Error).message);
     }

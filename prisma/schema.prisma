@@ -104,19 +104,34 @@ model Tenant {
 // 平台模型目录（管理后台维护；租户供给时写入 openclaw.json，也可随时下发到全部租户）
 // id 为完整模型标识 provider/modelId（如 szr/Qwen3.8），与租户 openclaw.json 的 models.providers 对应
 model OcModel {
-  id          String   @id @db.VarChar(191) // provider/modelId
-  providerId  String   @map("provider_id") @db.VarChar(64)
-  modelId     String   @map("model_id") @db.VarChar(128)
-  baseUrl     String   @map("base_url") @db.VarChar(255)
-  apiKey      String   @map("api_key") @db.VarChar(255)
-  api         String   @default("openai-completions") @db.VarChar(32)
-  displayName String   @map("display_name") @db.VarChar(128)
-  ctx         Int?
-  enabled     Boolean  @default(true)
-  isDefault   Boolean  @default(false) @map("is_default") // 平台默认主模型（全局唯一）；下发时写入容器 agents.defaults.model.primary
-  createdAt   DateTime @default(now()) @map("created_at")
-  updatedAt   DateTime @updatedAt @map("updated_at")
+  // 主键 = provider/modelId（内部标识，供 openclaw.json 的 models.providers / primary 使用）
+  id                  String   @id @db.VarChar(191)
+  // 以下字段对齐 AgentVerse ai_model 管理页（2026-12-01）
+  code                String   @db.VarChar(128) // 模型编码（对外唯一标识，留空时取 modelId）
+  type                String   @default("LLM") @db.VarChar(16) // LLM | EMBEDDING | RERANK | STT
+  providerId          String   @map("provider_id") @db.VarChar(64) // 提供商
+  modelId             String   @map("model_id") @db.VarChar(128) // 请求模型名
+  baseUrl             String   @map("base_url") @db.VarChar(255)
+  apiKey              String   @map("api_key") @db.VarChar(255)
+  api                 String   @default("openai-completions") @db.VarChar(32) // 协议：openai-completions / openai-responses
+  displayName         String   @map("display_name") @db.VarChar(128) // 展示名称
+  ctx                 Int? // 最大上下文
+  maxResponse         Int?     @map("max_response") // 最大回复
+  quoteMaxToken       Int?     @map("quote_max_token") // 最大引用 Token
+  maxTemperature      Float?   @map("max_temperature") // 最大温度
+  defaultSystemPrompt String?  @map("default_system_prompt") @db.Text // 默认系统提示词
+  defaultConfig       String?  @map("default_config") @db.Text // 默认配置 JSON（字符串）
+  embeddingDimension  Int?     @map("embedding_dimension") // 向量维度
+  embeddingMaxToken   Int?     @map("embedding_max_token") // 最大 Token
+  remark              String?  @db.VarChar(255)
+  sort                Int      @default(0)
+  enabled             Boolean  @default(true) // 启用（= AgentVerse isActive）
+  isDefault           Boolean  @default(false) @map("is_default") // 平台默认主模型（全局唯一）；下发时写入容器 agents.defaults.model.primary
+  createdAt           DateTime @default(now()) @map("created_at")
+  updatedAt           DateTime @updatedAt @map("updated_at")
 
+  @@index([code])
+  @@index([type])
   @@map("oc_model")
 }
 

@@ -17,6 +17,7 @@ import {
  * 平台模型目录
  * GET  → { models }（api key 已掩码）
  * POST → { action: "save", model } 新增/编辑
+ *        新增只需 baseUrl + modelId（请求模型名）+ apiKey，服务商标识缺省按 baseUrl 自动派生
  *        { action: "delete", id } 删除
  *        { action: "setDefault", id } 设默认主模型（全局唯一）
  *        { action: "test", model } 测试连通性（不写库）
@@ -44,12 +45,12 @@ export async function POST(request: Request) {
 
     if (action === "save") {
       if (!body.model || typeof body.model !== "object") throw new Error("缺少 model");
-      await saveModel(body.model as Parameters<typeof saveModel>[0]);
+      const savedId = await saveModel(body.model as Parameters<typeof saveModel>[0]);
       await logOperation({
         module: "模型管理", operType: body.model.id ? OperType.UPDATE : OperType.CREATE,
-        description: `保存模型 ${String(body.model.id)}`, request, costTime: Date.now() - t0,
+        description: `保存模型 ${savedId}`, request, costTime: Date.now() - t0,
       });
-      return NextResponse.json({ status: "saved" });
+      return NextResponse.json({ status: "saved", id: savedId });
     }
 
     if (action === "delete") {
@@ -77,8 +78,8 @@ export async function POST(request: Request) {
     if (action === "test") {
       const m = (body.model || {}) as { id?: string; baseUrl?: string; apiKey?: string; modelId?: string; api?: string };
       let apiKey = String(m.apiKey || "");
-      // 表单里是掩码值时，用模型 id 回查真实 key（编辑场景）
-      if (apiKey.includes("****") && m.id) {
+      // 编辑场景：密钥留空或为掩码时，用模型 id 回查真实 key
+      if ((!apiKey || apiKey.includes("****")) && m.id) {
         const cur = await prisma.ocModel.findUnique({ where: { id: String(m.id).trim() } });
         if (cur) apiKey = cur.apiKey;
       }

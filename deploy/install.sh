@@ -10,11 +10,13 @@
 #   1. 依赖检查：node 版本精确校验（Prisma 7 要求 ^20.19 / ^22.12 / >=24）、docker、ss
 #   2. .env：不存在则生成并随机密钥；已存在则保留，占位/过短密钥自动修正
 #   3. 端口预检：数据库端口被别的进程占用时提前报错（不再等到容器起不来）
-#   4. 安装依赖 → 启动 MySQL（等待上限 180s，覆盖首次 InnoDB 初始化）→ Prisma 迁移
-#   5. 统一入口 nginx 容器
-#   6. 运行用户 + node 可执行性校验（避免 /root/.nvm 下的 node 让 systemd 起不来）
-#   7. Next.js 构建（必须在启用管理端服务之前，否则 next start 找不到 .next）
-#   8. 目录权限 + systemd 服务
+#   4. 租户镜像：本地已有→跳过；有离线包（dist-images/）→导入；否则按候选源拉取
+#      （镜像缺失时，首次开通租户会卡在 docker run 里满 180s 才超时，容器也不会创建）
+#   5. 安装依赖 → 启动 MySQL（等待上限 180s，覆盖首次 InnoDB 初始化）→ Prisma 迁移
+#   6. 统一入口 nginx 容器
+#   7. 运行用户 + node 可执行性校验（避免 /root/.nvm 下的 node 让 systemd 起不来）
+#   8. Next.js 构建（必须在启用管理端服务之前，否则 next start 找不到 .next）
+#   9. 目录权限 + systemd 服务
 #
 # 不做的事：不改动 .env 的有效配置 / 已有容器 / 已有租户数据。
 # =============================================================
@@ -118,7 +120,72 @@ if has_ss; then
   fi
 fi
 
-# ---------- 4. 依赖与数据库 ----------
+# ---------- 4. 租户镜像 ----------
+# 租户容器镜像没准备好时，首次开通会在 docker run 里卡满 180s 才超时（期间容器不创建，
+# 表现为"内存没变化"）。这里提前备好：本地已有 → 跳过；有离线包 → 导入；否则按候选源拉取。
+TENANT_IMAGE="$(env_val TENANT_IMAGE)"
+TENANT_IMAGE="${TENANT_IMAGE:-ghcr.io/openclaw/openclaw:2026.11.5}"
+# 版本固定校验：生产环境不要用 latest（不同时间部署会拉到不同版本）
+IMG_TAIL="${TENANT_IMAGE##*/}"
+case "$IMG_TAIL" in
+  *:latest) warn "TENANT_IMAGE 用了 latest：不同时间部署会拉到不同版本，生产请固定 tag（如 ghcr.io/openclaw/openclaw:2026.11.5）" ;;
+  *:*) : ;;
+  *) warn "TENANT_IMAGE=$TENANT_IMAGE 未写版本 tag（等同 latest），建议固定如 ghcr.io/openclaw/openclaw:2026.11.5" ;;
+esac
+log "租户镜像版本：$TENANT_IMAGE（来自 .env 的 TENANT_IMAGE）"
+
+image_ready() { docker image inspect "$1" >/dev/null 2>&1; }
+
+pull_with_timeout() {
+  if command -v timeout >/dev/null 2>&1; then timeout 1800 docker pull "$1"; else docker pull "$1"; fi
+}
+
+import_offline_images() {
+  local dir f
+  for dir in "$APP_DIR/dist-images" "$APP_DIR/deploy/images"; do
+    [ -d "$dir" ] || continue
+    for f in "$dir"/*.tar.gz "$dir"/*.tgz "$dir"/*.tar; do
+      [ -f "$f" ] || continue
+      log "导入离线镜像 $(basename "$f")（大文件，可能需要几分钟）"
+      if [ "${f##*.}" = "tar" ]; then
+        docker load -i "$f" || warn "导入失败：$f"
+      else
+        gunzip -c "$f" | docker load || warn "导入失败：$f"
+      fi
+    done
+  done
+}
+
+if ! image_ready "$TENANT_IMAGE"; then
+  import_offline_images
+fi
+
+if image_ready "$TENANT_IMAGE"; then
+  log "租户镜像就绪：$TENANT_IMAGE"
+elif [ "${SKIP_IMAGE_PULL:-0}" = "1" ]; then
+  warn "已跳过租户镜像拉取（SKIP_IMAGE_PULL=1），开通租户前请手动准备 $TENANT_IMAGE"
+else
+  PULL_OK=0
+  for SRC in "$TENANT_IMAGE" "m.daocloud.io/$TENANT_IMAGE" "ghcr.nju.edu.cn/${TENANT_IMAGE#ghcr.io/}"; do
+    log "拉取租户镜像 $SRC（约 1.8GB，首次较慢）"
+    if pull_with_timeout "$SRC"; then
+      PULL_OK=1
+      if [ "$SRC" != "$TENANT_IMAGE" ]; then docker tag "$SRC" "$TENANT_IMAGE"; fi
+      break
+    fi
+    warn "拉取失败：$SRC"
+  done
+  if [ "$PULL_OK" != "1" ]; then
+    die "租户镜像 $TENANT_IMAGE 准备失败。任选其一后重跑本脚本：
+     1) 配好 registry mirror / 代理后重试；
+     2) 在已有该镜像的机器执行 docker save $TENANT_IMAGE | gzip -1 > openclaw.tar.gz，
+        拷到 $APP_DIR/dist-images/ 后重跑（脚本会自动 docker load）；
+     3) 手动 docker pull 完成后用 SKIP_IMAGE_PULL=1 重跑。"
+  fi
+  log "租户镜像就绪：$TENANT_IMAGE"
+fi
+
+# ---------- 5. 依赖与数据库 ----------
 log "安装 npm 依赖（postinstall 自动 prisma generate）"
 (cd "$APP_DIR" && npm ci --no-audit --no-fund 2>/dev/null || npm install --no-audit --no-fund)
 
@@ -147,7 +214,7 @@ done
 log "执行 Prisma 迁移"
 (cd "$APP_DIR" && npx prisma migrate deploy)
 
-# ---------- 5. 统一入口 nginx 容器 ----------
+# ---------- 6. 统一入口 nginx 容器 ----------
 if docker inspect agentportal-nginx >/dev/null 2>&1; then
   log "nginx 容器 agentportal-nginx 已存在，跳过"
 else
@@ -158,7 +225,7 @@ else
     nginx:1.31.10 >/dev/null
 fi
 
-# ---------- 6. 运行用户（root） ----------
+# ---------- 7. 运行用户（root） ----------
 if [ "$IS_ROOT" = "1" ]; then
   if ! id "$RUN_USER" >/dev/null 2>&1; then
     useradd -r -m -s /usr/sbin/nologin "$RUN_USER"
@@ -182,11 +249,11 @@ if [ "$IS_ROOT" = "1" ]; then
   chmod 440 /etc/sudoers.d/agentportal-net-rules
 fi
 
-# ---------- 7. 构建（必须在启用管理端服务之前） ----------
+# ---------- 8. 构建（必须在启用管理端服务之前） ----------
 log "构建 Next.js（首次约 2-5 分钟）"
 (cd "$APP_DIR" && npm run build)
 
-# ---------- 8. 目录权限与 systemd ----------
+# ---------- 9. 目录权限与 systemd ----------
 if [ "$IS_ROOT" = "1" ]; then
   chown -R "$RUN_USER:$RUN_USER" "$APP_DIR"   # 含 .next，保证运行时 ISR 缓存可写
   chmod 600 "$APP_DIR/.env"

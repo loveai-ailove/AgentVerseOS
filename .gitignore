@@ -14,6 +14,7 @@
 
 # debug
 npm-debug.log*
+.next-start.log
 
 # env files
 .env
@@ -33,3 +34,7 @@ public/ui/
 # agentportal 运行时生成物（nginx conf 由 provisioner 自动重写；tenants/ 为租户 state 卷）
 /nginx/
 /tenants/
+
+# 离线镜像包（docker save 产物，体积大不入库）
+/dist-images/
+/deploy/images/

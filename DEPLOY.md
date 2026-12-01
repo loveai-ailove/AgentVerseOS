@@ -41,6 +41,7 @@ cd <应用目录>
 node -v                        # 必须 20.19+ / 22.12+ / 24+，否则 prisma 不工作
 docker info >/dev/null && echo docker-ok
 docker compose version         # 需 v2
+docker images | grep -q openclaw && echo 租户镜像就绪 || echo "缺租户镜像（install.sh 会自动准备，离线环境请看 3.3）"
 ss -tln | grep -E ':(3001|8890|3306)\b' || echo "端口空闲"
 ```
 
@@ -91,12 +92,15 @@ systemctl restart agentportal-admin
 2. `.env`：不存在则生成（随机 `TICKET_SECRET` / `PANEL_SECRET_KEY`）；已存在则保留，
    占位或过短密钥自动修正（兼容「先手工 `cp .env.example .env` 再安装」）
 3. 端口预检：数据库端口被其他进程占用时**提前报错**，不等到容器起不来
-4. `npm ci` → 启动 MySQL 容器 → 等待就绪（**上限 180s**，首次 InnoDB 初始化通常 60-120s）
-5. `prisma migrate deploy`
-6. 创建统一入口 nginx 容器（8890，bind-mount `nginx/agentportal.conf`）
-7. 创建运行用户 `agentportal`，并校验 `node` 对该用户**可执行**（nvm 装在 `/root` 下会在此报错）
-8. `next build`（**先构建**）
-9. `chown` 目录 + 渲染安装两个 systemd 服务并启用（**后启服务**，避免 `next start` 找不到 `.next`）
+4. **租户镜像提前准备**：本地已有 → 跳过；`dist-images/*.tar.gz` 有离线包 → 自动 `docker load`；
+   否则依次尝试 `ghcr.io` / `m.daocloud.io` / `ghcr.nju.edu.cn` 拉取并打回原名（约 1.8GB，可用
+   `SKIP_IMAGE_PULL=1` 跳过）。镜像缺失时开通租户会在 `docker run` 里卡满 180s 才超时且容器不创建
+5. `npm ci` → 启动 MySQL 容器 → 等待就绪（**上限 180s**，首次 InnoDB 初始化通常 60-120s）
+6. `prisma migrate deploy`
+7. 创建统一入口 nginx 容器（8890，bind-mount `nginx/agentportal.conf`）
+8. 创建运行用户 `agentportal`，并校验 `node` 对该用户**可执行**（nvm 装在 `/root` 下会在此报错）
+9. `next build`（**先构建**）
+10. `chown` 目录 + 渲染安装两个 systemd 服务并启用（**后启服务**，避免 `next start` 找不到 `.next`）
 
 
 ## 4. 环境变量（.env）参考
@@ -107,7 +111,7 @@ systemctl restart agentportal-admin
 | 数据库 | `DATABASE_URL` 等 7 项 | MySQL；`MYSQL_ROOT_PASSWORD` 必须与 URL 内密码一致 |
 | 安全 | `TICKET_SECRET` | 统一入口 ticket 签名密钥（64 hex） |
 | 安全 | `PANEL_SECRET_KEY` | 凭据库主密钥（≥32 字符），AES-256-GCM 加密 `oc_secret` 内的 API Key；`install.sh` 首次生成 `.env` 时自动随机，**更换会使既有密文失效** |
-| 租户 | `TENANT_IMAGE` | 租户镜像 tag，升级即改这里 |
+| 租户 | `TENANT_IMAGE` | 租户镜像，**必须写固定 tag**（如 `ghcr.io/openclaw/openclaw:2026.11.5`），勿用 `latest`；管理端「镜像升级」页设置的生效镜像（`oc_setting.active_image`）优先于它 |
 | 租户 | `TENANT_STATE_ROOT` | 默认 `<home>/tenants` |
 | 租户 | `TENANT_PORT_MIN/MAX` | 端口区间，idx=端口-18789 对应 10.44.<idx>.0/24 网段 |
 | 租户 | `TENANT_PUBLIC_HOST` | 用户浏览器可达的部署机地址 |
@@ -221,11 +225,23 @@ curl -s -b cookie.txt -H 'Content-Type: application/json' \
 
 ## 7. 版本升级
 
-1. 改 `.env` 的 `TENANT_IMAGE` 到新 tag，`docker pull` 该镜像（离线环境提前导入）；
+租户镜像版本是**固定 tag 拉取，不是 `latest`**（默认 `ghcr.io/openclaw/openclaw:2026.11.5`）。
+生效版本按以下优先级决定，创建容器与「镜像升级」重建容器走同一逻辑：
+
+1. `oc_setting.active_image`（管理端「镜像升级」页点「设为生效镜像」后写入）；
+2. 未设置时回退 `.env` 的 `TENANT_IMAGE`。
+
+`deploy/install.sh` 启动时会打印实际使用的版本并对 `latest` / 缺 tag 给出告警。
+升级步骤：
+
+1. 改 `.env` 的 `TENANT_IMAGE` 到新 tag，并 `docker pull` 该镜像（离线环境提前导入
+   `dist-images/*.tar.gz`，install.sh 会自动 `docker load`）；
 2. 管理端：更新仓库代码后 `cd AI-Admin-System && bash deploy/install.sh`
    （会重跑依赖/迁移/构建并重启服务）；
-3. 租户镜像升级走管理端「批量升级」或逐租户「重启」拉新镜像（容器 `restart` 策略
-   `unless-stopped` 不变；state 卷在 `tenants/` 与镜像无关，升级不丢数据）。
+3. 到管理端「镜像升级」页确认生效镜像 = 新 tag（该页会写入 `oc_setting.active_image`，
+   之后新建租户也用它；若此处仍指向旧版本，仅改 `.env` 不会生效），再点「批量升级」
+   或逐租户「重启」重建容器（容器 `restart` 策略 `unless-stopped` 不变；state 卷在
+   `tenants/` 与镜像无关，升级不丢数据）。
 4. 跨大版本升级 OpenClaw 镜像后，CLI 安装参数可能变化，建议在「标准清单」重新下发一轮
    （已装且 spec 未变的条目会被跳过，成本低）。
 
@@ -270,7 +286,7 @@ docker exec -u node oc-<用户名> openclaw skills list
 | 8890 起不来 / `nginx: [emerg]` | 端口被占，或已存在同名 nginx 容器 | `ss -tlnp \| grep :8890`、`docker ps -a \| grep nginx` |
 | `git` 报 `dubious ownership` | `install.sh` 把目录 `chown` 给了 `agentportal` | `git config --global --add safe.directory <应用目录>` |
 | `github.com` 拉取/推送超时 | `/etc/hosts` 写死了失效 IP | 删除或更新该条目，或临时用可用 IP 覆盖 |
-| 租户容器拉不下来 / 创建租户很慢 | `ghcr.io` 不可达 | 提前 `docker pull $TENANT_IMAGE`，或改成内网镜像仓库地址 |
+| 注册后提示 `开通失败：docker run timeout after 180000ms` | 宿主缺租户镜像，`docker run` 卡在拉取上直到超时（容器不会创建，内存/进程无变化） | 跑 `bash deploy/install.sh`（会自动拉取/导入镜像）；离线环境把镜像包放 `dist-images/` 后重跑；完成后 `docker images \| grep openclaw` 确认 |
 
 ### 重新安装 / 清空重来
 

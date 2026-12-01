@@ -365,7 +365,15 @@ function buildOpenclawJson(
 async function createContainer(tenant: TenantRecord): Promise<void> {
   const tenantId = tenant.id;
   const name = resolveContainerName(tenant);
-  const image = env("TENANT_IMAGE", "ghcr.io/openclaw/openclaw:2026.11.5");
+  // 版本来源与「镜像升级」页保持一致：oc_setting.active_image 优先，未设置时回退 .env 的 TENANT_IMAGE
+  // （此前只看 env，导致升级页生效后新建租户仍用旧 tag）
+  const { activeImage, tenantEnvArgs } = await import("./catalog");
+  const image = await activeImage();
+  // 镜像缺失时 docker run 会卡在 pull 上直到 180s 超时（期间容器不创建），先快速失败并给出指引
+  const imgProbe = await run("docker", ["image", "inspect", "--format", "{{.Id}}", image], 15_000);
+  if (imgProbe.code !== 0) {
+    throw new Error(`租户镜像 ${image} 不存在：请先在宿主执行 docker pull ${image}（离线环境用 docker load 导入镜像包）后重试开通`);
+  }
   const stateRoot = env("TENANT_STATE_ROOT", defaultStateRoot());
   const nginxContainer = env("NGINX_CONTAINER", "agentportal-nginx");
   const stateDir = await resolveStateDir(tenantId, stateRoot);
@@ -425,7 +433,7 @@ async function createContainer(tenant: TenantRecord): Promise<void> {
       "--ip", containerIp,
       "-v", `${stateDir}:/home/node/.openclaw`,
       // 模型密钥 + 凭据库只经 env 注入，不落配置文件（2026-12-01）
-      ...(await (await import("./catalog")).tenantEnvArgs()),
+      ...(await tenantEnvArgs()),
       image,
     ],
     180_000, // 首次可能拉镜像，放宽超时
