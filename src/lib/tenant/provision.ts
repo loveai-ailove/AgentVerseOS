@@ -538,6 +538,8 @@ server {
         proxy_set_header X-Forwarded-For $remote_addr;   # 重写而非追加：防 XFF 伪造（gateway 建议 overwrite）
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection $connection_upgrade;
+        proxy_read_timeout 1800s;   # 标准清单批量下发/补装需逐租户串行安装，放宽读超时
+        proxy_send_timeout 1800s;
     }
 
     # ---------- 官方 UI（SPA）：刷新/直访深路由（如 /ui/chat/main）回退 index.html ----------
