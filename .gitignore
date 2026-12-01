@@ -34,6 +34,8 @@ public/ui/
 # agentportal 运行时生成物（nginx conf 由 provisioner 自动重写；tenants/ 为租户 state 卷）
 /nginx/
 /tenants/
+# 本机租户镜像（syncNginx 写入，含 token/secret），不得入库
+/poc/tenants.json
 
 # 离线镜像包（docker save 产物，体积大不入库）
 /dist-images/

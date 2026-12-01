@@ -813,6 +813,13 @@ export async function setTenantSecret(tenantId: string, secret: string): Promise
 let seeded = false;
 async function ensureRegistrySeeded(): Promise<void> {
   if (seeded) return;
+  // 默认关闭：poc/tenants.json 是 syncNginx() 每次写入的"本机租户镜像"（含 token/secret），
+  // 旧版本误随仓库分发，导致全新部署空库时把别的环境的手工租户灌进 sys_tenant。
+  // 仅从 POC 手工租户环境迁移时显式设 SEED_LEGACY_REGISTRY=1。
+  if (env("SEED_LEGACY_REGISTRY", "0") !== "1") {
+    seeded = true;
+    return;
+  }
   const count = await prisma.tenant.count();
   if (count > 0) {
     seeded = true;
