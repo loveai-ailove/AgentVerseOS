@@ -41,7 +41,7 @@ AI-Admin-System/                 # 部署根 = 管理端应用目录，全部资
 cd /opt/agentportal/AI-Admin-System
 sudo bash deploy/install.sh
 
-# 3. 编辑 .env（数据库密码、TENANT_MODEL_*、TENANT_PUBLIC_HOST、ALLOW_SELF_REGISTER）
+# 3. 编辑 .env（数据库密码、PANEL_SECRET_KEY、TENANT_MODEL_*、TENANT_PUBLIC_HOST、ALLOW_SELF_REGISTER）
 sudo -u agentportal vi .env
 #    若数据库密码改了：先 docker compose down mysql 改 MYSQL_ROOT_PASSWORD 与
 #    .env 两处一致后 docker compose up -d mysql 再 npx prisma migrate deploy
@@ -56,7 +56,7 @@ sudo systemctl restart agentportal-admin
 - 用户入口（统一 nginx）：`http://<部署机IP>:8890/oc/<用户名>`（登录后自动直达）
 - 首个管理员：`ALLOW_SELF_REGISTER=1` 时首个注册者即管理员；受控分发设 0 后由种子账号创建。
 
-安装脚本做的事（全部幂等）：依赖检查 → 生成 `.env`（随机 `TICKET_SECRET`）→
+安装脚本做的事（全部幂等）：依赖检查 → 生成 `.env`（随机 `TICKET_SECRET`、`PANEL_SECRET_KEY`）→
 `npm ci` + `prisma migrate deploy` → 启动 MySQL 容器 → 创建 nginx 容器
 （端口 8890，bind-mount `nginx/agentportal.conf`）→ 渲染并安装两个 systemd 服务
 → `next build`。
@@ -68,6 +68,7 @@ sudo systemctl restart agentportal-admin
 | 根目录 | `AGENTPORTAL_HOME` | 部署根，默认应用目录自身 |
 | 数据库 | `DATABASE_URL` 等 7 项 | MySQL；`MYSQL_ROOT_PASSWORD` 必须与 URL 内密码一致 |
 | 安全 | `TICKET_SECRET` | 统一入口 ticket 签名密钥（64 hex） |
+| 安全 | `PANEL_SECRET_KEY` | 凭据库主密钥（≥32 字符），AES-256-GCM 加密 `oc_secret` 内的 API Key；`install.sh` 首次生成 `.env` 时自动随机，**更换会使既有密文失效** |
 | 租户 | `TENANT_IMAGE` | 租户镜像 tag，升级即改这里 |
 | 租户 | `TENANT_STATE_ROOT` | 默认 `<home>/tenants` |
 | 租户 | `TENANT_PORT_MIN/MAX` | 端口区间，idx=端口-18789 对应 10.44.<idx>.0/24 网段 |
@@ -89,22 +90,119 @@ sudo systemctl restart agentportal-admin
 - **宿主防火墙**：`scripts/apply-tenant-net-rules.mjs` 在 DOCKER-USER 链上 DROP
   跨租户流量，systemd oneshot `tenant-net-rules` 每次开机重放；
   租户变更时管理端进程经 sudoers 即时重放。
+- **代理超时**：`agentportal.conf` 的 `location /` 已设 `proxy_read_timeout / proxy_send_timeout 1800s`
+  （默认 60s 会让批量下发/长时安装 504）。该配置由 provisioner 生成，手改会被覆盖。
 
-## 6. 版本升级
+## 6. 标准插件/技能包（统一管控）
+
+平台维护一份「所有租户都该装什么」的清单，避免逐租户手工点击；租户侧只记录安装结果。
+
+- **入口**：租户管理 → 扩展 → 顶部租户选择切到「所有租户」→「标准清单」Tab。
+- **数据模型**：
+  - `oc_package`：清单条目（`kind=plugin|skill` + `spec`，二者联合唯一），`enabled` 控制是否参与下发；
+  - `oc_package_install`：租户 × 条目的状态（`installed|pending|failed` + `error` + `installed_at`），
+    删除条目时级联清理。
+- **三种操作**：
+  1. 加入清单：广场搜索结果、或「直接填来源」输入框点「加入标准清单」；
+  2. 批量下发：勾选条目 → 选目标（全部租户或指定租户）→ 下发；
+  3. 启动补装：租户容器启动（含休眠唤醒）或新建租户就绪后，管理端自动补装该租户的
+     `pending` 条目（后台异步，不阻塞用户登录）。
+
+### 下发语义
+
+| 租户状态 | 行为 | 落库状态 |
+|---|---|---|
+| 运行中 | 立即安装；同一批插件只重启一次网关，技能无需重启 | `installed` / `failed` |
+| 休眠（容器 stopped） | 不拉起容器，只记待办 | `pending` |
+| 已装且 spec 未变 | 跳过 | 保持 `installed`（幂等，重复下发秒级返回） |
+| 清单条目已停用 | 不参与下发；已装的不自动卸载 | — |
+| 安装失败 | 记录 `error`（截断 500 字符），可再次下发重试 | `failed` |
+
+同一租户的安装任务内部串行排队，避免并发写 `openclaw.json` 与网关重启冲突。
+
+### 安装来源
+
+`spec` 按前缀自动识别来源，非 ClawHub 来源自动追加 `--force`（CLI 无 TTY 时会直接拒绝安装）：
+
+| spec 形式 | 来源 | 说明 |
+|---|---|---|
+| `@scope/name` 或短名 | ClawHub | 默认来源 |
+| `npm:包名` / `npm:包名@版本` | npm registry | 插件须符合 OpenClaw 插件规范并声明兼容的插件 API 版本 |
+| `git:https://...` | Git 仓库 | 仓库需含 `package.json`（插件）或 `SKILL.md`（技能） |
+| `./相对路径` / `/绝对路径` | 本地目录 | 路径须对**容器内**可见 |
+| `skills-sh:...` | skills.sh | 技能源 |
+
+> **国内网络**：租户容器内实测 `registry.npmjs.org` 可达但慢（单次约 6s），`github.com` 常不可达，
+> `gitee.com` 与 `registry.npmmirror.com` 正常。npm 类插件建议在镜像内预置 registry 镜像，
+> Git 类改用 gitee 镜像地址；ClawHub 之外的多为国外源，需按实际网络评估。
+
+### 安装落点
+
+产物落在租户 state 卷内，容器重建/镜像升级不丢；但**新建租户为空**，靠标准清单补装：
+
+```
+tenants/<用户名>/.openclaw/
+├── extensions/          # ClawHub / npm 插件
+├── git/                 # git 来源插件
+├── npm/                 # npm 来源插件
+└── workspace/skills/    # 技能
+```
+
+插件注册信息另存 `tenants/<用户名>/.openclaw/state/openclaw.sqlite`；手工删目录会留下注册残留，
+卸载请用容器内 `openclaw plugins uninstall <名称> --force`。
+
+### 运维
+
+```sql
+-- 清单
+SELECT id, kind, spec, source_type, enabled FROM oc_package ORDER BY kind, spec;
+
+-- 覆盖率：installed / pending / failed
+SELECT p.id, p.kind, p.spec,
+       SUM(i.status = 'installed') AS installed,
+       SUM(i.status = 'pending')   AS pending,
+       SUM(i.status = 'failed')    AS failed
+FROM oc_package p LEFT JOIN oc_package_install i ON i.package_id = p.id
+GROUP BY p.id, p.kind, p.spec ORDER BY p.kind, p.spec;
+
+-- 某租户待办与失败原因
+SELECT p.kind, p.spec, i.status, i.error
+FROM oc_package_install i JOIN oc_package p ON p.id = i.package_id
+WHERE i.tenant_id = '<用户名>' AND i.status <> 'installed';
+```
+
+```bash
+# 手动触发某租户补装（需管理端登录态 Cookie；运维兜底用）
+curl -s -b cookie.txt -H 'Content-Type: application/json' \
+  -d '{"action":"fill","tenant":"<用户名>"}' \
+  http://127.0.0.1:3001/api/admin/packages
+```
+
+批量下发耗时 ≈ 目标租户数 × 单条安装时间（npm/git 来源更慢），前端请求已按 1800s 放宽；
+失败条目重跑同一条目即可，已装条目会被跳过。
+
+## 7. 版本升级
 
 1. 改 `.env` 的 `TENANT_IMAGE` 到新 tag，`docker pull` 该镜像（离线环境提前导入）；
 2. 管理端：更新仓库代码后 `cd AI-Admin-System && bash deploy/install.sh`
    （会重跑依赖/迁移/构建并重启服务）；
 3. 租户镜像升级走管理端「批量升级」或逐租户「重启」拉新镜像（容器 `restart` 策略
    `unless-stopped` 不变；state 卷在 `tenants/` 与镜像无关，升级不丢数据）。
+4. 跨大版本升级 OpenClaw 镜像后，CLI 安装参数可能变化，建议在「标准清单」重新下发一轮
+   （已装且 spec 未变的条目会被跳过，成本低）。
 
-## 7. 备份与恢复
+## 8. 备份与恢复
 
 - **数据库**：`docker exec admin-system-mysql mysqldump -uroot -p<PASSWORD> --single-transaction admin_system > backup.sql`
-- **租户数据**：整体打包 `tenants/` 目录（每个用户一个子目录，即其全部 state）。
+  （容器名以 `docker-compose.yml` 为准；若沿用旧库容器请替换为实际名称，如 `ai-admin-mysql`）
+- **租户数据**：整体打包 `tenants/` 目录（每个用户一个子目录，即其全部 state，含已装插件/技能）。
 - **配置**：`AI-Admin-System/.env` + `nginx/agentportal.conf`（后者可由租户列表重建）。
 
-## 8. 常用运维命令
+> 标准清单（`oc_package` / `oc_package_install`）与凭据库（`oc_secret`）都在数据库中，
+> 随 mysqldump 一并备份。凭据库密文依赖 `PANEL_SECRET_KEY`，**恢复时必须沿用同一主密钥**，
+> 否则密文无法解密。
+
+## 9. 常用运维命令
 
 ```bash
 systemctl status agentportal-admin tenant-net-rules
@@ -113,9 +211,16 @@ docker ps | grep oc-                  # 租户容器
 # 查看租户隔离防火墙规则（需 root/sudo）：
 iptables -S DOCKER-USER | grep oc- | head
 docker exec agentportal-nginx nginx -t && docker exec agentportal-nginx nginx -s reload
+
+# 迁移（部署机无 mysql 客户端时，用 prisma 直接执行 SQL 文件）：
+npx prisma db execute --file prisma/migrations/<目录>/migration.sql --schema prisma/schema.prisma
+
+# 租户内查看已装插件/技能：
+docker exec -u node oc-<用户名> openclaw plugins list
+docker exec -u node oc-<用户名> openclaw skills list
 ```
 
-## 9. 交付物清单（给客户的最小集）
+## 10. 交付物清单（给客户的最小集）
 
 ```
 AI-Admin-System/     （完整目录；nginx/ 可为空，install.sh 会建；node_modules 可不带，

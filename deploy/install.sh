@@ -54,11 +54,14 @@ if [ ! -f "$APP_DIR/.env" ]; then
   cp "$APP_DIR/.env.example" "$APP_DIR/.env"
   if command -v openssl >/dev/null; then
     TICKET="$(openssl rand -hex 32)"
+    PANEL_KEY="$(openssl rand -base64 32 | tr -d '\n')"
   else
     TICKET="$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+    PANEL_KEY="$(head -c 32 /dev/urandom | base64 | tr -d '\n')"
   fi
-  sed -i "s/^TICKET_SECRET=CHANGE_ME_64_HEX/TICKET_SECRET=$TICKET/" "$APP_DIR/.env"
-  log "已生成 .env（TICKET_SECRET 已随机）"
+  sed -i -e "s|^TICKET_SECRET=.*|TICKET_SECRET=$TICKET|" \
+         -e "s|^PANEL_SECRET_KEY=.*|PANEL_SECRET_KEY=$PANEL_KEY|" "$APP_DIR/.env"
+  log "已生成 .env（TICKET_SECRET / PANEL_SECRET_KEY 已随机）"
   echo "    !! 部署前必须编辑 $APP_DIR/.env：数据库密码、TENANT_MODEL_*（模型 API）、TENANT_PUBLIC_HOST"
 else
   log ".env 已存在，跳过（如需改配置请手工编辑）"

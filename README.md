@@ -1,428 +1,177 @@
-# AI Admin System
+# AgentPortal · AI 管理端
 
-基于 **Next.js 16 + React 19 + Prisma 7 + MySQL 8.4** 的企业后台管理系统模板，已覆盖认证鉴权、RBAC、系统管理、日志审计等核心能力。
+企业私有化 AI 门户：一套**管理端 + 统一登录入口**，为每个用户开通**独立的 OpenClaw 容器租户**，
+平台侧统一管控模型、配置、策略、凭据、插件与技能。
+
+- 管理端：Next.js 16 + React 19 + Prisma 7 + MySQL 8.4，默认端口 `3001`
+- 用户入口：nginx 统一入口 `http://<部署机>:8890/oc/<用户名>`（登录后自动直达）
+- 每个租户：`oc-<用户名>` 容器 + 独立网络 `oc-net-<用户名>` + state 卷 `tenants/<用户名>/`
+
+生产部署请看 [DEPLOY.md](./DEPLOY.md)。
+
+## 核心能力
+
+| 模块 | 说明 |
+|---|---|
+| 认证与 RBAC | 会话登录、滑块验证码、部门/角色/菜单/按钮权限、数据范围控制 |
+| 租户生命周期 | 开通、启动、休眠、重建、批量升级镜像；空闲容器自动 `docker stop` |
+| 统一入口 | nginx 为每个租户挂网段并反代，`auth_request` 校验 ticket 后直达容器网关 |
+| 配置下发 | 模型、`openclaw.json` 托管路径、MCP、智能体模板、策略统一同步到租户 |
+| 凭据库 | API Key 存 `oc_secret`（AES-256-GCM 加密），容器创建时经 `docker run -e` 注入 |
+| 标准清单 | 统一维护插件/技能清单并批量下发；休眠记待办，启动/新建自动补装 |
+| 审计与观测 | 登录日志、操作日志、租户容器日志查看 |
+
+## 架构
+
+```text
+浏览器 ──► nginx :8890 ──► oc-<用户名> 容器（网关 18790+）
+             │  auth_request 校验 ticket
+             └─ 管理端 :3001（Next.js）──► MySQL :3306
+                   │ docker exec / sudo 防火墙重放
+                   └─► tenants/<用户名>/（state 卷）
+```
+
+- 每个租户独占网段 `10.44.<idx>.0/24`（容器 `.10`、nginx `.2`），nginx 是唯一跨网段实体；
+- 宿主 `DOCKER-USER` 链 DROP 跨租户流量，租户变更时管理端即时重放；
+- 管理端只通过 Docker API 操作容器，租户配置文件由模板同步生成，不做直接手写。
+
+更多细节见 [DEPLOY.md](./DEPLOY.md) 第 5、6 章。
 
 ## 快速开始
 
-### 前置要求
+生产部署（推荐）：
 
-- Node.js 20+
-- MySQL 8.4+（本地或 Docker）
-- npm
+```bash
+cd /opt/agentportal/AI-Admin-System
+sudo bash deploy/install.sh    # 幂等：依赖 → .env → 迁移 → MySQL/nginx 容器 → systemd → build
+sudo -u agentportal vi .env    # 数据库密码、PANEL_SECRET_KEY、TENANT_MODEL_*、TENANT_PUBLIC_HOST
+sudo systemctl restart agentportal-admin
+```
 
-### 数据库准备
-
-使用项目自带的 Docker Compose 快速启动 MySQL：
+本地开发：
 
 ```bash
 cp .env.example .env
-docker compose up -d
-```
-
-或手动创建数据库：
-
-```sql
-CREATE DATABASE ai_coding CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
-```
-
-### 安装与启动
-
-```bash
-git clone https://github.com/loveai-ailove/AI-Admin-System.git
-cd AI-Admin-System
-cp .env.example .env
+docker compose up -d mysql
 npm install
 npm run db:migrate
-npm run dev
+npm run dev                    # http://localhost:3000
 ```
 
-按 `.env.example` 的模板修改数据库连接信息后，访问 [http://localhost:3000](http://localhost:3000)。
+空库首次访问 `/login` 可点「初始化系统默认数据」创建管理员（`admin / Admin123!`，登录后立即改密码）。
 
-### 初始化默认数据
+> `PANEL_SECRET_KEY`（≥32 字符）是凭据库加解密主密钥，`install.sh` 首次生成 `.env` 时会自动随机；
+> 手工部署需用 `openssl rand -base64 32` 自行生成，缺失时「凭据库」不可用。
 
-系统为空库时，登录页会显示 **"初始化系统默认数据"** 按钮。点击后自动创建默认部门、角色、菜单、权限和管理员账号：
-
-```text
-用户名：admin
-密码：Admin123!
-```
-
-首次登录后建议立即在个人中心修改默认密码。
-
-## 项目结构
+## 目录结构
 
 ```text
-src/
-├── app/
-│   ├── (auth)/login/page.tsx          # 登录页
-│   ├── (admin)/admin/
-│   │   ├── layout.tsx                  # 后台布局
-│   │   ├── page.tsx                    # 工作台
-│   │   ├── profile/                    # 个人中心
-│   │   ├── logs/                       # 日志管理
-│   │   └── system/                     # 系统管理
-│   └── api/
-│       ├── auth/                       # 认证、验证码、个人中心接口
-│       └── admin/                      # 系统管理与日志接口
-├── components/
-│   ├── admin/                          # 头部、侧边栏、面包屑
-│   ├── auth/                           # 登录表单、滑块验证码
-│   ├── logs/                           # 日志组件
-│   ├── profile/                        # 个人中心
-│   ├── system/                         # 用户、角色、菜单、部门管理
-│   └── ui/                             # 通用 UI 组件
-├── lib/
-│   ├── auth/                           # 会话、用户、权限校验
-│   ├── system/                         # 初始化、部门树处理
-│   ├── validators/                     # Zod 校验
-│   ├── captcha.ts                      # 滑块验证码
-│   ├── logger.ts                       # 日志记录
-│   ├── api.ts
-│   └── prisma.ts                       # Prisma Client
-├── prisma/
-│   ├── schema.prisma                   # 数据模型定义
-│   └── migrations/                     # 数据库迁移
+AI-Admin-System/
+├── deploy/                     # install.sh + systemd 服务模板
+├── nginx/agentportal.conf      # 统一入口配置（provisioner 自动生成，勿手改）
+├── prisma/                     # schema.prisma + migrations/
+├── scripts/                    # 防火墙规则、迁移、诊断、种子脚本
+├── tenants/<用户名>/           # 租户 state 卷（运行时生成，备份对象）
+├── docker-compose.yml          # MySQL 8.4（admin-system-mysql）
+└── src/
+    ├── app/
+    │   ├── (auth)/login/                # 登录、初始化、自注册
+    │   ├── (admin)/admin/
+    │   │   ├── page.tsx                 # 工作台
+    │   │   ├── profile/                 # 个人中心
+    │   │   ├── logs/{login,oper}/       # 登录日志 / 操作日志
+    │   │   ├── system/{users,roles,menus,depts}/
+    │   │   └── tenants/
+    │   │       ├── containers/          # 容器与网络
+    │   │       ├── image/               # 镜像与批量升级
+    │   │       ├── config/ models/ mcp/ policy/ sync/
+    │   │       ├── extensions/          # 广场 / 标准清单 / 凭据库
+    │   │       ├── agents/ agent-config/# 智能体与模板
+    │   │       └── logs/                # 租户日志
+    │   └── api/
+    │       ├── auth/                    # 登录、验证码、改密、注册、ticket 校验
+    │       ├── admin/{system,tenants,secrets,packages}/
+    │       └── chat-handoff/
+    ├── components/{admin,auth,tenant,system,logs,profile,ui}/
+    ├── lib/
+    │   ├── auth/  system/  validators/
+    │   ├── tenant/                      # docker、provision、catalog、clawhub、packages、secrets …
+    │   ├── logger.ts  captcha.ts  prisma.ts  api.ts  data-scope.ts
+    └── generated/prisma/                # Prisma Client 输出目录
 ```
 
 ## 技术栈
 
 | 技术 | 用途 |
-|------|------|
-| [Next.js 16](https://nextjs.org/) + [React 19](https://react.dev/) | 全栈框架，App Router |
-| [Prisma 7](https://www.prisma.io/) + [MySQL 8.4](https://www.mysql.com/) | ORM 与数据库 |
-| [Tailwind CSS 4](https://tailwindcss.com/) | 样式 |
-| [Zod 4](https://zod.dev/) | 请求参数校验 |
-| [bcryptjs](https://github.com/dcodeIO/bcrypt.js) | 密码哈希 |
-| [TypeScript 5](https://www.typescriptlang.org/) | 类型安全 |
+|---|---|
+| Next.js 16 + React 19 | 全栈框架（App Router、Route Handlers） |
+| Prisma 7 + `@prisma/adapter-mariadb` + MySQL 8.4 | ORM 与数据库 |
+| Tailwind CSS 4 | 样式 |
+| Zod 4 | 请求参数校验 |
+| bcryptjs | 密码哈希 |
+| @modelcontextprotocol/sdk | MCP 服务探测与配置 |
+| Docker Engine + nginx 1.31 | 租户容器与统一入口 |
+
+## 数据表
+
+| 分组 | 表 |
+|---|---|
+| 组织与权限 | `sys_dept`、`sys_role`、`sys_menu`、`sys_user`、`sys_user_role`、`sys_role_menu` |
+| 会话与审计 | `sys_user_session`、`sys_login_log`、`sys_oper_log` |
+| 租户 | `sys_tenant`、`oc_tenant_sync`、`oc_tenant_policy_sync` |
+| 平台配置 | `oc_model`、`oc_setting`、`oc_unified_policy`、`agent_template` |
+| 凭据 | `oc_secret`（AES-256-GCM 密文） |
+| 标准清单 | `oc_package`、`oc_package_install` |
+
+## 插件与技能
+
+`spec` 按前缀自动识别来源：
+
+| spec 形式 | 来源 |
+|---|---|
+| `@scope/name` 或短名 | ClawHub（默认） |
+| `npm:包名` / `npm:包名@版本` | npm registry |
+| `git:https://...` | Git 仓库 |
+| `./路径` / `/绝对路径` | 容器内本地目录 |
+| `skills-sh:...` | skills.sh |
+
+- 非 ClawHub 来源自动追加 `--force`（CLI 无 TTY 会直接拒绝安装）；
+- 插件须符合 OpenClaw 插件规范并声明兼容的插件 API 版本；技能只需包含 `SKILL.md`；
+- 国内网络：`registry.npmjs.org` 可达但慢（约 6s/次）、`github.com` 常不可达，
+  建议 npm 类走镜像源、Git 类改 gitee 镜像地址；
+- 安装产物落在租户 state 卷（`extensions/`、`git/`、`npm/`、`workspace/skills/`），
+  容器重建不丢；新建租户由标准清单自动补装。
+
+详见 [DEPLOY.md](./DEPLOY.md) 第 6 章。
 
 ## 常用命令
 
 | 命令 | 说明 |
-|------|------|
-| `npm run dev` | 启动开发服务器 |
-| `npm run build` | 生产构建 |
+|---|---|
+| `npm run dev` | 开发服务器（3000） |
+| `npm run build` / `npm start` | 生产构建 / 启动 |
 | `npm run lint` | 代码检查 |
-| `npm run db:migrate` | 执行 Prisma 迁移 |
-| `npm run db:generate` | 生成 Prisma Client |
-| `npm run db:push` | 推送 Schema 到数据库 |
-| `npm run db:studio` | 打开 Prisma Studio |
-
-## 开发协作建议
-
-- 页面代码优先放在 `src/app` 与 `src/components`，避免业务逻辑堆到页面文件
-- 服务端认证、权限判断、日志记录等公共逻辑优先复用 `src/lib`
-- 新增接口时同时补齐 Zod 参数校验、权限校验和必要的日志记录
-- 调整菜单、角色、按钮权限时，同步检查初始化数据与 RBAC 关联逻辑
-- 涉及密码、Token、会话、日志字段时，按敏感信息处理，避免明文输出
-- 提交前至少执行 `npm run lint`，涉及数据结构变更时补充执行 `npm run db:migrate`
-
-## 项目结构
-
-下面的目录是日常开发最常接触的区域。新增功能时，通常会同时涉及页面、组件、接口、校验器和权限逻辑，建议先从这里建立整体认知：
-
-```text
-src/
-├── app/
-│   ├── (auth)/
-│   │   └── login/page.tsx                 # 登录页
-│   ├── (admin)/
-│   │   └── admin/
-│   │       ├── layout.tsx                 # 后台布局
-│   │       ├── page.tsx                   # 工作台
-│   │       ├── profile/page.tsx           # 个人中心
-│   │       ├── logs/                      # 日志管理页面
-│   │       └── system/                    # 系统管理页面
-│   ├── api/
-│   │   ├── auth/                          # 认证、验证码、个人中心接口
-│   │   └── admin/                         # 系统管理与日志接口
-│   ├── globals.css
-│   ├── layout.tsx
-│   └── page.tsx                           # 根路由，根据登录态跳转
-├── components/
-│   ├── admin/                             # 后台头部、侧边栏、面包屑
-│   ├── auth/                              # 登录表单、滑块验证码
-│   ├── logs/                              # 登录日志、操作日志组件
-│   ├── profile/                           # 个人中心
-│   ├── system/                            # 用户、角色、菜单、部门管理组件
-│   └── ui/                                # 通用 UI 组件
-├── lib/
-│   ├── auth/                              # 会话、当前用户、权限校验
-│   ├── system/                            # 初始化与部门树处理
-│   ├── validators/                        # Zod 校验
-│   ├── captcha.ts                         # 滑块验证码生成与校验
-│   ├── logger.ts                          # 登录日志与操作日志
-│   ├── api.ts
-│   └── prisma.ts                          # Prisma Client 与连接池
-├── generated/
-│   └── prisma/                            # Prisma Client 输出目录
-└── prisma/
-    ├── schema.prisma
-    └── migrations/
-```
-
-## 部署说明
-
-本节按“单机生产部署”思路编写，适用于以下场景：
-
-- Linux 服务器
-- MySQL 8.4 独立部署或同机部署
-- Next.js 以 Node.js 进程方式运行
-- Nginx 负责反向代理与 HTTPS
-
-如果你只是本地开发，可跳到“本地开发”章节。
-
-### 推荐架构
-
-推荐使用以下结构上线：
-
-```text
-Browser
-  -> Nginx : 80/443
-  -> Next.js App : 3000
-  -> MySQL : 3306
-```
-
-推荐部署职责：
-
-- `Nginx`：HTTPS、域名入口、反向代理、真实 IP 透传
-- `Next.js`：应用运行与 SSR/API 服务
-- `MySQL`：业务数据、会话、日志、权限数据存储
-- `systemd`：托管 Node.js 进程，保证异常退出自动拉起
-
-### 服务器要求
-
-最低建议：
-
-- 2 vCPU
-- 4 GB 内存
-- 40 GB SSD
-- Ubuntu 22.04 LTS / Debian 12 / CentOS Stream 9
-- Node.js 20 LTS
-- MySQL 8.4
-- Nginx 1.20+
-
-中小型后台建议：
-
-- 应用与数据库分机部署
-- 数据库开启自动备份
-- 生产环境使用 HTTPS
-- 服务器时区统一为 `Asia/Shanghai`
-
-### 部署目录建议
-
-推荐目录：
-
-```text
-/opt/ai-coding/
-├── current/              # 当前发布版本
-├── shared/
-│   ├── .env              # 生产环境变量
-│   └── logs/             # 应用日志
-└── releases/             # 历史发布版本
-```
-
-如果暂不做多版本发布，也可以直接使用简化目录：
-
-```text
-/opt/ai-coding/app
-```
-
-### 上线前准备
-
-在服务器上安装运行依赖：
-
-```bash
-sudo apt update
-sudo apt install -y nginx mysql-client
-curl -fsSL https://deb.nodesource.com/setup_20.x | sudo -E bash -
-sudo apt install -y nodejs
-node -v
-npm -v
-```
-
-建议创建专用运行用户：
-
-```bash
-sudo useradd -r -s /usr/sbin/nologin ai-coding
-sudo mkdir -p /opt/ai-coding/app
-sudo chown -R $USER:$USER /opt/ai-coding
-```
-
-如果不希望创建新用户，也至少确保应用目录权限清晰，避免直接使用 `root` 跑 Node.js。
-
-### 生产环境变量
-
-复制 `.env.example` 为生产环境文件并修改：
-
-```env
-DATABASE_URL="mysql://root:PASSWORD@127.0.0.1:3306/ai_coding?allowPublicKeyRetrieval=true"
-DATABASE_HOST="127.0.0.1"
-DATABASE_PORT="3306"
-DATABASE_USER="root"
-DATABASE_PASSWORD="PASSWORD"
-DATABASE_NAME="ai_coding"
-NODE_ENV="production"
-PORT="3000"
-```
-
-说明：
-
-- `DATABASE_URL` 与拆分后的数据库配置应保持一致
-- 如果数据库密码包含 `@`、`:`、`/` 等特殊字符，需要进行 URL 编码
-- 当前 Prisma Client 通过 `@prisma/adapter-mariadb` 连接数据库，建议保留 `allowPublicKeyRetrieval=true`
-- `PORT` 可按需调整，但需要与 Nginx 反向代理配置保持一致
-- 不要把生产 `.env` 提交到仓库
-
-### 数据库准备
-
-#### 方式一：使用项目自带 Docker Compose 启动数据库
-
-项目已提供 `docker-compose.yml`，适合单机快速部署数据库：
-
-```bash
-cp .env.example .env
-docker compose up -d
-```
-
-#### 方式二：手动准备 MySQL 数据库
-
-```sql
-CREATE DATABASE ai_coding CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
-```
-
-如果使用 Docker 运行 MySQL：
-
-```bash
-docker run -d \
-  --name ai-coding-mysql \
-  -e MYSQL_ROOT_PASSWORD=PASSWORD \
-  -p 3306:3306 \
-  mysql:8.4
-```
-
-### 应用部署步骤
-
-```bash
-cd /opt/ai-coding/app
-git clone https://github.com/loveai-ailove/AI-Admin-System.git .
-cp .env.example .env
-# 编辑 .env 为生产配置
-
-npm install
-npm run db:generate
-npm run db:migrate
-npm run build
-sudo chown -R ai-coding:ai-coding /opt/ai-coding
-```
-
-首次手动启动验证：
-
-```bash
-NODE_ENV=production npm start
-```
-
-看到服务正常监听后，访问：
-
-- 本机验证：`http://127.0.0.1:3000`
-- 外网访问：先通过 Nginx 暴露域名或端口
-
-### 回滚建议
-
-如果更新后出现问题，建议按以下顺序处理：
-
-1. 保留旧版本目录，不直接覆盖
-2. 先回滚应用代码到上一个稳定版本
-3. 如果数据库结构已经迁移，优先评估是否兼容旧代码
-4. 数据库回滚前先备份
-
-如果你准备做规范化发布，建议采用 `releases + current` 软链接模式，而不是直接在生产目录 `git pull`。
-
-### 首次初始化
-
-1. 打开登录页 `/login`
-2. 当系统中没有任何后台账号时，页面会显示“初始化系统默认数据”按钮
-3. 点击后自动创建默认部门、角色、菜单、权限和管理员账号
-4. 使用以下默认账号登录
-
-```text
-用户名：admin
-密码：Admin123!
-```
-
-首次登录后建议立即进入“个人中心”修改密码。
-
-### 部署后检查清单
-
-- 确认生产环境 `.env` 未泄漏到仓库
-- 确认默认管理员密码已修改
-- 确认域名已启用 HTTPS
-- 确认数据库已开启定期备份
-- 确认服务器防火墙仅放行业务需要的端口
-- 确认日志与数据库磁盘容量有监控
-- 确认 `admin_session` 在 HTTPS 场景下通过安全代理访问
-
-## 本地开发
-
-如果你的目标是参与日常开发，推荐先完成下面这套最小启动流程：
-
-```bash
-git clone https://github.com/loveai-ailove/AI-Admin-System.git
-cd AI-Admin-System
-cp .env.example .env
-# 按实际环境修改数据库连接信息
-npm install
-npm run db:generate
-npm run db:migrate
-npm run dev
-```
-
-启动后访问 [http://localhost:3000](http://localhost:3000)。
-
-### 开发流程建议
-
-- 第一次进入项目时，优先确认 `.env`、数据库连接和 Prisma Client 生成是否正常
-- 启动后先访问 `/login`，在空库场景下执行“初始化系统默认数据”
-- 开发页面时，优先检查对应的页面路由、接口路由、校验器与权限点是否齐全
-- 新增系统管理能力时，通常需要同时修改菜单权限、接口权限、页面组件和数据模型
-- 提交前至少执行 `npm run lint`，涉及数据结构变更时补充执行 `npm run db:migrate`
-
-## 常用开发命令
-
-```bash
-npm run dev          # 启动开发服务器
-npm run build        # 执行生产构建，适合验证发布前状态
-npm start            # 以生产模式启动应用
-npm run lint         # 执行代码检查
-npm run db:migrate   # 执行 Prisma 迁移
-npm run db:generate  # 生成 Prisma Client
-npm run db:push      # 将 Schema 推送到数据库
-npm run db:studio    # 打开 Prisma Studio
-```
-
-## 开发协作建议
-
-- 页面代码优先放在 `src/app` 与 `src/components`，避免把业务逻辑堆到页面文件
-- 服务端认证、权限判断、日志记录等公共逻辑优先复用 `src/lib`
-- 新增接口时同时补齐参数校验、权限校验和必要的日志记录
-- 调整菜单、角色、按钮权限时，务必同步检查初始化数据与 RBAC 关联逻辑
-- 涉及密码、Token、会话、日志字段时，默认按敏感信息处理，避免明文输出
-
-## 运维说明
-
-- 后端接口使用 Zod 做参数校验，非法请求会直接返回错误
-- 日志状态当前复用 `Status` 枚举，`ACTIVE` 表示成功，`DISABLED` 表示失败
-- 部门与菜单均为树形结构，删除或移动前需考虑父子关系约束
-- 当前版本已具备日志查询与删除能力，但导出按钮权限仅完成初始化预置，尚未提供实际导出接口
-- 修改本人密码或管理员重置密码后，相关用户会话会被清理，属于预期行为
-- 登录日志与操作日志默认持续累积，生产环境建议定期归档或清理
-
-## 后续可扩展方向
-
-- 增加日志导出实现
-- 增加更细粒度的数据权限范围
-- 增加菜单图标规范与前端路由映射约定
-- 增加批量操作、导入导出和更完整筛选能力
-- 增加自动化测试、CI/CD 与部署脚本
+| `npm run db:migrate` | Prisma 迁移（开发） |
+| `npm run db:generate` | 生成 Prisma Client（输出 `src/generated/prisma`） |
+| `npm run db:push` / `npm run db:studio` | 推送 Schema / Prisma Studio |
+| `systemctl status agentportal-admin` | 管理端服务状态 |
+| `docker exec agentportal-nginx nginx -t && docker exec agentportal-nginx nginx -s reload` | 重载入口 |
+
+## 开发约定
+
+- 页面放 `src/app`，交互组件放 `src/components`，业务逻辑收敛到 `src/lib`；
+- 新增接口同时补齐 Zod 校验、权限点（`requireApiPermission`）与 `logOperation` 日志；
+- 租户侧配置一律走模板同步（托管路径见 `src/lib/tenant/catalog.ts`），不直写 `openclaw.json`；
+- 敏感值只进 `oc_secret`，明文仅出现在 `docker run -e`，禁止写日志、写配置或回传前端；
+- 表结构变更需补迁移文件；部署机无 mysql 客户端时用
+  `npx prisma db execute --file prisma/migrations/<目录>/migration.sql --schema prisma/schema.prisma`；
+- 提交前执行 `npm run lint` 与 `npx tsc --noEmit`。
+
+## 安全
+
+- `.env` 含密钥，严禁提交；`PANEL_SECRET_KEY` 变更会导致既有凭据密文无法解密；
+- 生产环境必须启用 HTTPS，管理端 3001 建议仅内网可达；
+- 默认管理员密码首次登录后立即修改；登录/操作日志定期归档。
 
 ## License
 
