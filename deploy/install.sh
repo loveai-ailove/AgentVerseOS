@@ -2,43 +2,68 @@
 # =============================================================
 # AgentPortal 一键安装脚本（幂等，可重复执行）
 #
-# 用法（在 AI-Admin-System 目录下，或以应用目录为参数）：
+# 用法（在应用目录下，或以应用目录为参数）：
 #   bash deploy/install.sh [应用目录]
-#   sudo bash deploy/install.sh            # root 运行：创建专用运行用户
+#   bash deploy/install.sh              # root 运行：创建专用运行用户并装 systemd 服务
 #
 # 做这些事：
-#   1. 检查依赖（node>=20 / docker / 目录结构 / 防火墙脚本）
-#   2. 生成 .env（已有则不覆盖，自动生成 TICKET_SECRET）
-#   3. 安装依赖 + Prisma 迁移
-#   4. 启动 MySQL（docker compose）并等待就绪
-#   5. 创建统一入口 nginx 容器（已存在则跳过）
-#   6. 渲染并安装 systemd 服务（租户防火墙规则 + 管理端）
-#   7. 构建 Next.js
+#   1. 依赖检查：node 版本精确校验（Prisma 7 要求 ^20.19 / ^22.12 / >=24）、docker、ss
+#   2. .env：不存在则生成并随机密钥；已存在则保留，占位/过短密钥自动修正
+#   3. 端口预检：数据库端口被别的进程占用时提前报错（不再等到容器起不来）
+#   4. 安装依赖 → 启动 MySQL（等待上限 180s，覆盖首次 InnoDB 初始化）→ Prisma 迁移
+#   5. 统一入口 nginx 容器
+#   6. 运行用户 + node 可执行性校验（避免 /root/.nvm 下的 node 让 systemd 起不来）
+#   7. Next.js 构建（必须在启用管理端服务之前，否则 next start 找不到 .next）
+#   8. 目录权限 + systemd 服务
 #
-# 不做的事：不启动管理端服务（第 7 步构建完成后按提示启动），
-# 不改动已有 .env / 已有容器 / 已有租户数据。
+# 不做的事：不改动 .env 的有效配置 / 已有容器 / 已有租户数据。
 # =============================================================
 set -euo pipefail
 
 APP_DIR="$(cd "${1:-.}" && pwd)"
-[ -f "$APP_DIR/package.json" ] || { echo "错误：$APP_DIR 不是 AI-Admin-System 应用目录（缺少 package.json）"; exit 1; }
-HOME_DIR="$APP_DIR"                  # 部署根目录（AGENTPORTAL_HOME 默认值）= 应用目录自身，nginx/scripts/tenants 统一在其内
+[ -f "$APP_DIR/package.json" ] || { echo "错误：$APP_DIR 不是 AgentPortal 应用目录（缺少 package.json）"; exit 1; }
+HOME_DIR="$APP_DIR"                  # 部署根目录（AGENTPORTAL_HOME 默认值）= 应用目录自身
 DEPLOY_DIR="$APP_DIR/deploy"
 ADMIN_PORT="${ADMIN_PORT:-3001}"
-ENTRY_PORT="$(grep -E '^TENANT_ENTRY_PORT=' "$APP_DIR/.env" 2>/dev/null | cut -d'"' -f2 || true)"
-ENTRY_PORT="${ENTRY_PORT:-8890}"
 RUN_USER="${RUN_USER:-agentportal}"
 
-log() { echo "==> $*"; }
-die() { echo "错误：$*" >&2; exit 1; }
+log()  { echo "==> $*"; }
+warn() { echo "警告：$*" >&2; }
+die()  { echo "错误：$*" >&2; exit 1; }
+
+# 从 .env 取一个值（去引号，文件可能不存在）
+env_val() {
+  grep -E "^$1=" "$APP_DIR/.env" 2>/dev/null | head -1 | cut -d= -f2- | sed -e 's/^"//' -e 's/"$//' || true
+}
+gen_hex() {
+  if command -v openssl >/dev/null; then openssl rand -hex 32
+  else head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n'; fi
+}
+gen_b64() {
+  if command -v openssl >/dev/null; then openssl rand -base64 32 | tr -d '\n'
+  else head -c 32 /dev/urandom | base64 | tr -d '\n'; fi
+}
+has_ss()    { command -v ss >/dev/null 2>&1; }
+port_busy() { ss -tln 2>/dev/null | grep -q ":$1 "; }
 
 # ---------- 1. 依赖检查 ----------
-command -v node >/dev/null || die "缺少 node（需要 >= 20）"
-NODE_MAJOR="$(node -p 'process.versions.node.split(".")[0]')"
-[ "$NODE_MAJOR" -ge 20 ] || die "node 版本过低：$(node -v)，需要 >= 20"
+NODE_BIN="${NODE_BIN:-$(command -v node || true)}"
+[ -n "$NODE_BIN" ] || die "缺少 node：Prisma 7 要求 ^20.19 / ^22.12 / >=24（nvm install 22 后重试）"
+NODE_VER_RAW="$("$NODE_BIN" -p 'process.versions.node')"
+# 注意：read 默认不按 "." 分割，这里先让 node 输出成空格分隔的 "22 23 5"
+read -r N_MAJ N_MIN N_PAT <<<"$("$NODE_BIN" -p 'process.versions.node.split(".").slice(0,3).join(" ")')"
+N_MIN="${N_MIN:-0}"; N_PAT="${N_PAT:-0}"
+NODE_VER="${NODE_VER_RAW:-$N_MAJ.$N_MIN.$N_PAT}"
+NODE_OK=0
+if [ "$N_MAJ" -eq 20 ] && [ "$N_MIN" -ge 19 ]; then NODE_OK=1; fi
+if [ "$N_MAJ" -eq 22 ] && [ "$N_MIN" -ge 12 ]; then NODE_OK=1; fi
+if [ "$N_MAJ" -ge 24 ]; then NODE_OK=1; fi
+[ "$NODE_OK" = "1" ] || die "node v$NODE_VER 不受支持：Prisma 7 要求 ^20.19 / ^22.12 / >=24（如 v20.14 会在 prisma generate 阶段失败，nvm install 22 后重试）"
+
 command -v docker >/dev/null || die "缺少 docker"
 docker info >/dev/null 2>&1 || die "docker 守护进程未运行（或当前用户无权限）"
-log "node $(node -v) / docker 就绪，部署根目录：$HOME_DIR"
+if ! has_ss; then warn "缺少 ss（iproute2），将跳过端口占用预检"; fi
+log "node v$NODE_VER（$NODE_BIN）/ docker 就绪，部署根目录：$HOME_DIR"
 
 mkdir -p "$HOME_DIR/nginx" "$HOME_DIR/scripts" "$HOME_DIR/tenants"
 NET_RULES_SCRIPT="$HOME_DIR/scripts/apply-tenant-net-rules.mjs"
@@ -47,43 +72,82 @@ NET_RULES_SCRIPT="$HOME_DIR/scripts/apply-tenant-net-rules.mjs"
 log "目录结构就绪（nginx/ scripts/ tenants/）"
 
 IS_ROOT=0
-[ "$(id -u)" = "0" ] && IS_ROOT=1
+if [ "$(id -u)" = "0" ]; then IS_ROOT=1; fi
 
 # ---------- 2. .env ----------
+# 注意：prisma.config.ts 在加载时就要求 DATABASE_URL，因此 .env 必须先于 npm ci 存在。
+# 占位密钥自动修正，覆盖「先手工 cp .env.example .env 再安装」的路径（否则凭据库不可用）。
+fix_secret() { # $1=变量名 $2=最小长度
+  local name="$1" min="$2" cur val
+  cur="$(env_val "$name")"
+  if [ "${#cur}" -lt "$min" ] || [ "$cur" = "CHANGE_ME_64_HEX" ] || [ "$cur" = "CHANGE_ME_32_CHARS_MIN" ]; then
+    val="$(gen_b64)"
+    sed -i "s|^${name}=.*|${name}=\"${val}\"|" "$APP_DIR/.env"
+    log "已修正 $name（原值为占位或过短，已随机生成）"
+  fi
+}
+
 if [ ! -f "$APP_DIR/.env" ]; then
   cp "$APP_DIR/.env.example" "$APP_DIR/.env"
-  if command -v openssl >/dev/null; then
-    TICKET="$(openssl rand -hex 32)"
-    PANEL_KEY="$(openssl rand -base64 32 | tr -d '\n')"
-  else
-    TICKET="$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')"
-    PANEL_KEY="$(head -c 32 /dev/urandom | base64 | tr -d '\n')"
-  fi
-  sed -i -e "s|^TICKET_SECRET=.*|TICKET_SECRET=$TICKET|" \
-         -e "s|^PANEL_SECRET_KEY=.*|PANEL_SECRET_KEY=$PANEL_KEY|" "$APP_DIR/.env"
+  sed -i -e "s|^TICKET_SECRET=.*|TICKET_SECRET=\"$(gen_hex)\"|" \
+         -e "s|^PANEL_SECRET_KEY=.*|PANEL_SECRET_KEY=\"$(gen_b64)\"|" "$APP_DIR/.env"
   log "已生成 .env（TICKET_SECRET / PANEL_SECRET_KEY 已随机）"
-  echo "    !! 部署前必须编辑 $APP_DIR/.env：数据库密码、TENANT_MODEL_*（模型 API）、TENANT_PUBLIC_HOST"
 else
-  log ".env 已存在，跳过（如需改配置请手工编辑）"
+  log ".env 已存在，保留现有配置"
+  fix_secret TICKET_SECRET 32
+  fix_secret PANEL_SECRET_KEY 32
+fi
+echo "    !! 上线前请编辑 $APP_DIR/.env：数据库密码、TENANT_MODEL_*（模型 API）、TENANT_PUBLIC_HOST"
+
+ENTRY_PORT="$(env_val TENANT_ENTRY_PORT)"
+ENTRY_PORT="${ENTRY_PORT:-8890}"
+DB_PORT="$(env_val DATABASE_PORT)"
+DB_PORT="${DB_PORT:-3306}"
+
+# ---------- 3. 端口预检 ----------
+if has_ss; then
+  if port_busy "$DB_PORT" && ! docker inspect admin-system-mysql >/dev/null 2>&1; then
+    die "宿主端口 $DB_PORT 已被其他进程占用（ss -tlnp | grep :$DB_PORT）。
+     请把 .env 的 DATABASE_PORT 与 DATABASE_URL 里的端口一起改到空闲端口（如 3307）后重试"
+  fi
+  if port_busy "$ADMIN_PORT"; then
+    warn "端口 $ADMIN_PORT 已被占用，稍后将跳过启用 agentportal-admin 服务"
+  fi
+  if port_busy "$ENTRY_PORT" && ! docker inspect agentportal-nginx >/dev/null 2>&1; then
+    warn "端口 $ENTRY_PORT 已被占用，创建 agentportal-nginx 会失败（ss -tlnp | grep :$ENTRY_PORT）"
+  fi
 fi
 
-# ---------- 3. 依赖与数据库 ----------
+# ---------- 4. 依赖与数据库 ----------
 log "安装 npm 依赖（postinstall 自动 prisma generate）"
 (cd "$APP_DIR" && npm ci --no-audit --no-fund 2>/dev/null || npm install --no-audit --no-fund)
 
 log "启动 MySQL（docker compose，已有则跳过）"
 (cd "$APP_DIR" && docker compose up -d mysql)
-for i in $(seq 1 30); do
-  if docker exec admin-system-mysql mysqladmin ping -uroot -p"$(grep -E '^MYSQL_ROOT_PASSWORD=' "$APP_DIR/.env" | cut -d'"' -f2)" >/dev/null 2>&1; then
+
+MYSQL_ROOT_PWD="$(env_val MYSQL_ROOT_PASSWORD)"
+log "等待 MySQL 就绪（首次初始化约 1-2 分钟，上限 180s）"
+READY=0
+for i in $(seq 1 90); do
+  STATUS="$(docker inspect -f '{{.State.Status}}' admin-system-mysql 2>/dev/null || echo missing)"
+  if [ "$STATUS" = "exited" ] || [ "$STATUS" = "dead" ]; then
+    die "MySQL 容器状态 $STATUS，查看：docker logs admin-system-mysql"
+  fi
+  if docker exec admin-system-mysql mysqladmin ping -uroot -p"$MYSQL_ROOT_PWD" >/dev/null 2>&1; then
+    READY=1
+    log "MySQL 就绪（约 $((i * 2))s）"
     break
   fi
-  [ "$i" = 30 ] && die "MySQL 30 秒内未就绪，查看：docker logs admin-system-mysql"
-  sleep 1
+  if [ $((i % 10)) -eq 0 ]; then
+    log "  仍在初始化… $((i * 2))s（docker logs admin-system-mysql 可看进度）"
+  fi
+  sleep 2
 done
-log "MySQL 就绪，执行 Prisma 迁移"
+[ "$READY" = "1" ] || die "MySQL 180s 内未就绪，查看：docker logs admin-system-mysql"
+log "执行 Prisma 迁移"
 (cd "$APP_DIR" && npx prisma migrate deploy)
 
-# ---------- 4. 统一入口 nginx 容器 ----------
+# ---------- 5. 统一入口 nginx 容器 ----------
 if docker inspect agentportal-nginx >/dev/null 2>&1; then
   log "nginx 容器 agentportal-nginx 已存在，跳过"
 else
@@ -94,18 +158,39 @@ else
     nginx:1.31.10 >/dev/null
 fi
 
-# ---------- 5. systemd 服务 ----------
+# ---------- 6. 运行用户（root） ----------
 if [ "$IS_ROOT" = "1" ]; then
-  NODE_BIN="$(command -v node)"
   if ! id "$RUN_USER" >/dev/null 2>&1; then
     useradd -r -m -s /usr/sbin/nologin "$RUN_USER"
     log "创建运行用户 $RUN_USER"
   fi
   usermod -aG docker "$RUN_USER"
-  # 允许管理端进程以 sudo -n 重放防火墙规则（provision 非 root 时的即时生效路径）
+  # systemd 以 $RUN_USER 启动 next，node 必须对该用户可执行；
+  # nvm 默认装在 /root 下（700），agentportal 读不到 → 服务启动即失败。
+  NODE_UNREADABLE=0
+  if command -v runuser >/dev/null 2>&1; then
+    if ! runuser -u "$RUN_USER" -- test -x "$NODE_BIN" 2>/dev/null; then NODE_UNREADABLE=1; fi
+  fi
+  if [ "$NODE_UNREADABLE" = "1" ]; then
+    die "node 路径 $NODE_BIN 对运行用户 $RUN_USER 不可执行（常见于 /root/.nvm 或他人 home 下的 nvm）。
+     修复示例（把该版本拷到全局位置后用 NODE_BIN 指定）：
+       mkdir -p /opt/node && cp -a \"$(dirname "$(dirname "$NODE_BIN")")\"/. /opt/node/
+       NODE_BIN=/opt/node/bin/node bash deploy/install.sh"
+  fi
+  # 允许管理端进程以 sudo -n 重放防火墙规则（provision.ts 内调用 sudo -n node <script>）
   echo "$RUN_USER ALL=(root) NOPASSWD: $NODE_BIN $NET_RULES_SCRIPT" > /etc/sudoers.d/agentportal-net-rules
-  chown -R "$RUN_USER:$RUN_USER" "$APP_DIR"   # nginx/ scripts/ tenants/ 均在应用目录内
-  chmod 600 "$APP_DIR/.env"; chown "$RUN_USER:$RUN_USER" "$APP_DIR/.env"
+  chmod 440 /etc/sudoers.d/agentportal-net-rules
+fi
+
+# ---------- 7. 构建（必须在启用管理端服务之前） ----------
+log "构建 Next.js（首次约 2-5 分钟）"
+(cd "$APP_DIR" && npm run build)
+
+# ---------- 8. 目录权限与 systemd ----------
+if [ "$IS_ROOT" = "1" ]; then
+  chown -R "$RUN_USER:$RUN_USER" "$APP_DIR"   # 含 .next，保证运行时 ISR 缓存可写
+  chmod 600 "$APP_DIR/.env"
+  chown "$RUN_USER:$RUN_USER" "$APP_DIR/.env"
 
   render() { sed -e "s|{{NODE_BIN}}|$NODE_BIN|g" -e "s|{{NET_RULES_SCRIPT}}|$NET_RULES_SCRIPT|g" \
       -e "s|{{APP_DIR}}|$APP_DIR|g" -e "s|{{ADMIN_PORT}}|$ADMIN_PORT|g" \
@@ -114,32 +199,37 @@ if [ "$IS_ROOT" = "1" ]; then
   render "$DEPLOY_DIR/agentportal-admin.service.tpl" > /etc/systemd/system/agentportal-admin.service
   systemctl daemon-reload
   systemctl enable --now tenant-net-rules
-  # 端口已被占用（如手动 nohup 起过）则不启用管理端服务，避免端口冲突
-  if ss -tln 2>/dev/null | grep -q ":$ADMIN_PORT "; then
-    log "端口 $ADMIN_PORT 已被占用，跳过启用 agentportal-admin 服务（如需切换请手动停旧进程后 systemctl start agentportal-admin）"
+  if has_ss && port_busy "$ADMIN_PORT"; then
+    warn "端口 $ADMIN_PORT 已被占用，跳过启用 agentportal-admin（停掉占用进程后 systemctl start agentportal-admin）"
   else
-    systemctl enable --now agentportal-admin
+    systemctl enable agentportal-admin >/dev/null 2>&1 || true
+    if systemctl is-active --quiet agentportal-admin; then
+      systemctl restart agentportal-admin
+      log "已重启 agentportal-admin（加载本次构建）"
+    else
+      systemctl start agentportal-admin
+      log "已启动 agentportal-admin（约 5-10s 后可用）"
+    fi
   fi
   log "systemd 服务已安装并启用"
 else
-  log "非 root 运行：跳过 systemd 安装。防火墙规则将在下次开机时重放；如需即时生效请手工 sudo 执行：node $NET_RULES_SCRIPT"
+  log "非 root 运行：跳过 systemd 与权限设置。防火墙规则将在下次开机时重放；
+     如需即时生效请手工 sudo 执行：$NODE_BIN $NET_RULES_SCRIPT"
 fi
 
-# ---------- 6. 构建 ----------
-log "构建 Next.js（首次约 2-5 分钟）"
-(cd "$APP_DIR" && npm run build)
-
 # ---------- 完成 ----------
-HOST_IP="$(hostname -I 2>/dev/null | awk '{print $1}')"
+HOST_IP="$(hostname -I 2>/dev/null | awk '{print $1}' || true)"
 echo
 echo "============================================================"
 echo " 安装完成。"
-echo "  管理端：  http://${HOST_IP:-<部署机IP>}:$ADMIN_PORT  （管理员账号见 .env 或自行注册首个账号）"
+echo "  管理端：  http://${HOST_IP:-<部署机IP>}:$ADMIN_PORT"
 echo "  用户入口：http://${HOST_IP:-<部署机IP>}:$ENTRY_PORT  （/oc/<用户名> 直达各租户）"
 echo ""
+echo " 首次登录：空库时访问 /login 点「初始化系统默认数据」（admin / Admin123!），登录后立即改密"
 echo " 上线前必改 .env："
-echo "   - DATABASE_PASSWORD / MYSQL_ROOT_PASSWORD（保持一致）"
+echo "   - DATABASE_PASSWORD / MYSQL_ROOT_PASSWORD（保持一致，改后需重建 mysql 容器）"
 echo "   - TENANT_MODEL_BASE_URL / TENANT_MODEL_API_KEY / TENANT_MODEL_ID（内部模型 API）"
 echo "   - TENANT_PUBLIC_HOST（用户浏览器可访问的部署机地址）"
 echo "   - ALLOW_SELF_REGISTER（受控分发场景设 0）"
+echo " 改完执行：systemctl restart agentportal-admin"
 echo "============================================================"

@@ -26,40 +26,78 @@ AI-Admin-System/                 # 部署根 = 管理端应用目录，全部资
 | 项 | 要求 |
 |---|---|
 | 系统 | Ubuntu 22.04+（或同系），x86_64 |
-| 软件 | Docker Engine + Compose v2、Node.js >= 20（npm 自带） |
+| 软件 | Docker Engine + Compose v2、Node.js **^20.19 / ^22.12 / >=24**（Prisma 7 硬性要求，推荐 22 LTS；`v20.14` 这类版本会在 `prisma generate` 阶段失败） |
 | 容量（按 15-25% 并发活跃估算） | 50 人：32G 内存 / 500G 磁盘；200 人：128G / 2T；500 人：256G 或双节点。POC 验证：8G/100G 起步 |
 | 网络 | 部署机可拉取 `ghcr.io`（离线环境预先 `docker pull` 租户镜像 + mysql + nginx 镜像） |
+| 端口 | `3001`（管理端）、`8890`（统一入口）、MySQL 宿主端口（默认 3306，可改 `DATABASE_PORT`） |
 | 模型 | 内部 OpenAI 兼容模型 API（新建租户自动注入，见 `.env` 的 `TENANT_MODEL_*`） |
 
 ## 3. 快速开始
 
+### 3.1 部署前自检（30 秒）
+
 ```bash
-# 1. 部署仓库（AI-Admin-System/ 完整目录，含 scripts/，nginx/ 可为空）
-#    到目标位置，例如 /opt/agentportal/AI-Admin-System
-
-# 2. 一键安装（root 运行，创建专用运行用户 agentportal）
-cd /opt/agentportal/AI-Admin-System
-sudo bash deploy/install.sh
-
-# 3. 编辑 .env（数据库密码、PANEL_SECRET_KEY、TENANT_MODEL_*、TENANT_PUBLIC_HOST、ALLOW_SELF_REGISTER）
-sudo -u agentportal vi .env
-#    若数据库密码改了：先 docker compose down mysql 改 MYSQL_ROOT_PASSWORD 与
-#    .env 两处一致后 docker compose up -d mysql 再 npx prisma migrate deploy
-
-# 4. 重启管理端
-sudo systemctl restart agentportal-admin
+cd <应用目录>
+node -v                        # 必须 20.19+ / 22.12+ / 24+，否则 prisma 不工作
+docker info >/dev/null && echo docker-ok
+docker compose version         # 需 v2
+ss -tln | grep -E ':(3001|8890|3306)\b' || echo "端口空闲"
 ```
+
+Node 版本不够时（nvm）：
+
+```bash
+nvm install 22
+# 关键：systemd 服务以 agentportal 用户运行，/root/.nvm 对其不可读 → 拷到全局位置
+NODE_ROOT="$(dirname "$(dirname "$(nvm which 22)")")"
+mkdir -p /opt/node && cp -a "$NODE_ROOT"/. /opt/node/
+ln -sfn /opt/node/bin/node /usr/local/bin/node
+ln -sfn /opt/node/bin/npm  /usr/local/bin/npm
+ln -sfn /opt/node/bin/npx  /usr/local/bin/npx
+export PATH=/usr/local/bin:$PATH && hash -r
+command -v node && node -v     # 应为 /usr/local/bin/node
+```
+
+### 3.2 安装
+
+```bash
+# 1. 把仓库放到目标位置，例如 /opt/agentportal
+# 2. 一键安装（root 运行；脚本会把应用目录 chown 给 agentportal）
+cd /opt/agentportal/<应用目录>
+bash deploy/install.sh
+
+# 3. 编辑 .env（数据库密码、TENANT_MODEL_*、TENANT_PUBLIC_HOST、ALLOW_SELF_REGISTER）
+vi .env
+#    改数据库密码需三处一致：MYSQL_ROOT_PASSWORD / DATABASE_PASSWORD / DATABASE_URL，
+#    然后 docker compose down mysql && docker compose up -d mysql && npx prisma migrate deploy
+
+# 4. 重启管理端生效
+systemctl restart agentportal-admin
+```
+
+> 3306 已被其他 MySQL 占用时：把 `.env` 的 `DATABASE_PORT` 与 `DATABASE_URL` 里的端口一起改成
+> `3307`（`docker-compose.yml` 的映射读 `DATABASE_PORT`，容器内仍是 3306），脚本会自动预检并提示。
 
 访问：
 
 - 管理端：`http://<部署机IP>:3001`
 - 用户入口（统一 nginx）：`http://<部署机IP>:8890/oc/<用户名>`（登录后自动直达）
-- 首个管理员：`ALLOW_SELF_REGISTER=1` 时首个注册者即管理员；受控分发设 0 后由种子账号创建。
+- 首个管理员：空库时登录页点「初始化系统默认数据」（`admin / Admin123!`，立即改密）；
+  或 `ALLOW_SELF_REGISTER=1` 时首个注册者即管理员，受控分发设 0。
 
-安装脚本做的事（全部幂等）：依赖检查 → 生成 `.env`（随机 `TICKET_SECRET`、`PANEL_SECRET_KEY`）→
-`npm ci` + `prisma migrate deploy` → 启动 MySQL 容器 → 创建 nginx 容器
-（端口 8890，bind-mount `nginx/agentportal.conf`）→ 渲染并安装两个 systemd 服务
-→ `next build`。
+### 3.3 安装脚本做的事（全部幂等，可重复执行）
+
+1. 依赖检查：node 版本精确校验（`^20.19` / `^22.12` / `>=24`）、docker、`ss`
+2. `.env`：不存在则生成（随机 `TICKET_SECRET` / `PANEL_SECRET_KEY`）；已存在则保留，
+   占位或过短密钥自动修正（兼容「先手工 `cp .env.example .env` 再安装」）
+3. 端口预检：数据库端口被其他进程占用时**提前报错**，不等到容器起不来
+4. `npm ci` → 启动 MySQL 容器 → 等待就绪（**上限 180s**，首次 InnoDB 初始化通常 60-120s）
+5. `prisma migrate deploy`
+6. 创建统一入口 nginx 容器（8890，bind-mount `nginx/agentportal.conf`）
+7. 创建运行用户 `agentportal`，并校验 `node` 对该用户**可执行**（nvm 装在 `/root` 下会在此报错）
+8. `next build`（**先构建**）
+9. `chown` 目录 + 渲染安装两个 systemd 服务并启用（**后启服务**，避免 `next start` 找不到 `.next`）
+
 
 ## 4. 环境变量（.env）参考
 
@@ -220,7 +258,34 @@ docker exec -u node oc-<用户名> openclaw plugins list
 docker exec -u node oc-<用户名> openclaw skills list
 ```
 
-## 10. 交付物清单（给客户的最小集）
+## 10. 常见部署问题
+
+| 现象 | 原因 | 处理 |
+|---|---|---|
+| `Unsupported engine` / `prisma generate` 失败 | Node 版本低于 Prisma 7 要求（如 `v20.14`） | `nvm install 22`，按 3.1 拷到 `/opt/node` 后重跑 `install.sh` |
+| `PrismaConfigEnvError: Cannot resolve environment variable: DATABASE_URL` | 没有 `.env`（先手工跑了 `npm ci`） | 直接跑 `bash deploy/install.sh`（脚本先建 `.env`），或手工 `cp .env.example .env` 后重试 |
+| `agentportal-admin` 启动即挂，日志 `node: not found` / `Permission denied` | systemd 里的 node 路径在 `/root/.nvm`，`agentportal` 读不到 | 按 3.1 把版本拷到 `/opt/node` 并链到 `/usr/local/bin`，重跑 `install.sh` |
+| `docker compose up` 报 `address already in use` | 宿主 MySQL 端口已被占用 | `.env` 的 `DATABASE_PORT` 与 `DATABASE_URL` 同步改 `3307` 后重跑 |
+| `MySQL 180s 内未就绪` | 慢盘首次初始化超时，或 `.env` 密码与容器已初始化密码不一致 | `docker logs admin-system-mysql` 看进度；密码改过则 `docker compose down mysql` 后重建 |
+| 8890 起不来 / `nginx: [emerg]` | 端口被占，或已存在同名 nginx 容器 | `ss -tlnp \| grep :8890`、`docker ps -a \| grep nginx` |
+| `git` 报 `dubious ownership` | `install.sh` 把目录 `chown` 给了 `agentportal` | `git config --global --add safe.directory <应用目录>` |
+| `github.com` 拉取/推送超时 | `/etc/hosts` 写死了失效 IP | 删除或更新该条目，或临时用可用 IP 覆盖 |
+| 租户容器拉不下来 / 创建租户很慢 | `ghcr.io` 不可达 | 提前 `docker pull $TENANT_IMAGE`，或改成内网镜像仓库地址 |
+
+### 重新安装 / 清空重来
+
+```bash
+# 只重跑安装（保留数据，幂等）
+bash deploy/install.sh
+
+# 彻底重来：会删除数据库（含标准清单、凭据密文），务必先备份
+docker compose down -v
+rm -f .env && bash deploy/install.sh
+```
+
+> `rm -f .env` 会重新随机 `PANEL_SECRET_KEY`，旧 `oc_secret` 密文将无法解密。
+
+## 11. 交付物清单（给客户的最小集）
 
 ```
 AI-Admin-System/     （完整目录；nginx/ 可为空，install.sh 会建；node_modules 可不带，

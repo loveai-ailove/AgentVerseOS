@@ -39,6 +39,9 @@
 
 ## 快速开始
 
+运行时要求：Node.js **^20.19 / ^22.12 / >=24**（Prisma 7 硬性要求，推荐 22 LTS）、
+Docker Engine + Compose v2。生产部署前请先跑 [DEPLOY.md](./DEPLOY.md) 第 3.1 节的自检。
+
 生产部署（推荐）：
 
 ```bash
