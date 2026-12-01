@@ -211,6 +211,31 @@ export async function containerImage(name: string): Promise<string> {
   return stdout;
 }
 
+/**
+ * 保证 state 目录对容器内的 openclaw（镜像内 node，uid/gid 1000）可写。
+ *
+ * 背景：install.sh 用 useradd -r 建运行用户时通常是 uid 998，而镜像内进程是
+ * uid 1000(node)。只按属主授权的话容器写不了 state（openclaw 初始化失败），
+ * gateway 永远不会 ready，开通表现为 health check timeout (180000ms)。
+ * 优先 setfacl 精确授权（含 default ACL，让容器新建的文件自动继承），
+ * 不支持 ACL 时退回 chmod a+rwX。宿主用户本身就是 1000（开发机）时跳过。
+ */
+export async function ensureContainerStateWritable(dir: string): Promise<void> {
+  const uid = typeof process.getuid === "function" ? process.getuid() : 0;
+  if (uid === 1000) return;
+  try {
+    const r = await run("setfacl", ["-R", "-m", "u:1000:rwX", "-m", "d:u:1000:rwX", dir], 30_000);
+    if (r.code === 0) return;
+  } catch {
+    // setfacl 不存在/超时 → 走 chmod
+  }
+  const r2 = await run("chmod", ["-R", "a+rwX", dir], 30_000);
+  if (r2.code !== 0) {
+    throw new Error(`state 目录 ${dir} 无法授权给容器内用户（uid 1000）：${r2.stderr.slice(-200)}`);
+  }
+  console.warn(`[docker] setfacl 不可用，已用 chmod a+rwX 放开 ${dir}（建议安装 acl 后重建该租户）`);
+}
+
 export async function waitForGateway(host: string, port: number, timeoutMs = 120_000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {

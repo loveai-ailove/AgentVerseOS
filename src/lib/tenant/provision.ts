@@ -56,6 +56,7 @@ import {
   waitForGateway,
   resolveStateDir,
   recoverGatewayLock,
+  ensureContainerStateWritable,
 } from "./docker";
 
 export type TenantRecord = {
@@ -381,6 +382,9 @@ async function createContainer(tenant: TenantRecord): Promise<void> {
   const nginxIp = resolveNginxIp(tenant);
 
   await fs.mkdir(stateDir, { recursive: true });
+  // 容器内 openclaw 以 uid 1000(node) 运行，而宿主运行用户可能是 998（install.sh 的 useradd -r），
+  // 不授权的话容器写不了 state，gateway 永远不 ready（表现为 health check timeout 180s）
+  await ensureContainerStateWritable(stateDir);
   const cfgPath = path.join(stateDir, "openclaw.json");
   // 重建语义（2026-11-26 调整）：保留管理员已有定制（tools/身份/模型覆盖等），
   // 只刷新与网络/认证强相关的字段（token、trustedProxies、gateway 绑定）；

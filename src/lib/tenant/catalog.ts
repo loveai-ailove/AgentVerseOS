@@ -25,6 +25,7 @@ import {
   resolveContainerIp,
   waitForGateway,
   recoverGatewayLock,
+  ensureContainerStateWritable,
 } from "./docker";
 
 const log = (...a: unknown[]) => console.log("[catalog]", ...a);
@@ -575,6 +576,9 @@ export async function rebuildTenantImage(tenantId: string, image: string): Promi
   if (imgProbe.code !== 0) throw new Error(`镜像 ${image} 不存在：请先 docker pull ${image}（离线环境导入镜像包）后重试`);
   const name = resolveContainerName(tenant);
   const stateDir = await resolveStateDir(tenantId, stateRootDir());
+  // 重建也是同样的坑：宿主运行用户 998 ≠ 容器内 node 1000，不授权则容器启动失败
+  await fs.mkdir(stateDir, { recursive: true });
+  await ensureContainerStateWritable(stateDir);
   const cfgPath = path.join(stateDir, "openclaw.json");
   try {
     await fs.access(cfgPath);

@@ -284,6 +284,7 @@ docker exec -u node oc-<用户名> openclaw skills list
 | `docker compose up` 报 `address already in use` | 宿主 MySQL 端口已被占用 | `.env` 的 `DATABASE_PORT` 与 `DATABASE_URL` 同步改 `3307` 后重跑 |
 | `MySQL 180s 内未就绪` | 慢盘首次初始化超时，或 `.env` 密码与容器已初始化密码不一致 | `docker logs admin-system-mysql` 看进度；密码改过则 `docker compose down mysql` 后重建 |
 | 迁移报 `P1017: Server has closed the connection` | 首次初始化时 entrypoint 的临时服务器（仅开 socket、禁用网络）被误判为就绪，随后关闭 | 已修复（就绪检查改走 TCP）；旧脚本重跑 `bash deploy/install.sh` 即可，MySQL 已就绪，迁移会正常完成 |
+| 注册后提示 `gateway 10.44.x.10:18789 health check timeout (180000ms)` | 宿主运行用户 uid（如 998）与容器内 node（uid 1000）不一致，容器写不进 bind-mount 的 state 目录，网关起不来 | 已修复（`install.sh` 优先建 uid/gid 1000；`provision` 用 ACL 给 1000 放权）；已有机器手动：`chown -R <运行用户> tenants && setfacl -R -m u:1000:rwX -m d:u:1000:rwX tenants` 后重新开通 |
 | 8890 起不来 / `nginx: [emerg]` | 端口被占，或已存在同名 nginx 容器 | `ss -tlnp \| grep :8890`、`docker ps -a \| grep nginx` |
 | `git` 报 `dubious ownership` | `install.sh` 把目录 `chown` 给了 `agentportal` | `git config --global --add safe.directory <应用目录>` |
 | `github.com` 拉取/推送超时 | `/etc/hosts` 写死了失效 IP | 删除或更新该条目，或临时用可用 IP 覆盖 |

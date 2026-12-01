@@ -231,8 +231,19 @@ fi
 # ---------- 7. 运行用户（root） ----------
 if [ "$IS_ROOT" = "1" ]; then
   if ! id "$RUN_USER" >/dev/null 2>&1; then
-    useradd -r -m -s /usr/sbin/nologin "$RUN_USER"
-    log "创建运行用户 $RUN_USER"
+    # OpenClaw 镜像内进程以 node(uid/gid 1000) 运行，bind-mount 的 state 卷需同 uid 才可写；
+    # 若建成系统用户（如 uid 998），容器写不了 state → gateway 永远不 ready → 开通报
+    # health check timeout(180s)。优先建 uid/gid=1000（与镜像对齐）；1000 被占则退回
+    # 系统 uid，由 provision 的 ACL 给容器用户放权。
+    if ! getent passwd 1000 >/dev/null 2>&1 && ! getent group 1000 >/dev/null 2>&1; then
+      groupadd -g 1000 "$RUN_USER" \
+        && useradd -u 1000 -g 1000 -m -s /usr/sbin/nologin "$RUN_USER"
+      log "创建运行用户 $RUN_USER（uid/gid 1000，与容器内 node 对齐）"
+    else
+      warn "uid/gid 1000 已被占用，$RUN_USER 退回系统 uid；租户 state 由 ACL 授权给容器内 node"
+      useradd -r -m -s /usr/sbin/nologin "$RUN_USER"
+      log "创建运行用户 $RUN_USER"
+    fi
   fi
   usermod -aG docker "$RUN_USER"
   # systemd 以 $RUN_USER 启动 next，node 必须对该用户可执行；
