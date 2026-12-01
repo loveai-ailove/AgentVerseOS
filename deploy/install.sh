@@ -200,7 +200,10 @@ for i in $(seq 1 90); do
   if [ "$STATUS" = "exited" ] || [ "$STATUS" = "dead" ]; then
     die "MySQL 容器状态 $STATUS，查看：docker logs admin-system-mysql"
   fi
-  if docker exec admin-system-mysql mysqladmin ping -uroot -p"$MYSQL_ROOT_PWD" >/dev/null 2>&1; then
+  # 必须走 TCP：首次初始化时 entrypoint 会先起一个临时服务器建库，它只开 socket、
+  # 禁用网络（日志里 port: 0）；docker exec 里 ping 不带 -h 默认走 socket，会提前
+  # 判定就绪，随后临时服务器关闭 → prisma 报 P1017: Server has closed the connection。
+  if docker exec admin-system-mysql mysqladmin ping --protocol=TCP -h127.0.0.1 -uroot -p"$MYSQL_ROOT_PWD" >/dev/null 2>&1; then
     READY=1
     log "MySQL 就绪（约 $((i * 2))s）"
     break

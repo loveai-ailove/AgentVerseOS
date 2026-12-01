@@ -283,6 +283,7 @@ docker exec -u node oc-<用户名> openclaw skills list
 | `agentportal-admin` 启动即挂，日志 `node: not found` / `Permission denied` | systemd 里的 node 路径在 `/root/.nvm`，`agentportal` 读不到 | 按 3.1 把版本拷到 `/opt/node` 并链到 `/usr/local/bin`，重跑 `install.sh` |
 | `docker compose up` 报 `address already in use` | 宿主 MySQL 端口已被占用 | `.env` 的 `DATABASE_PORT` 与 `DATABASE_URL` 同步改 `3307` 后重跑 |
 | `MySQL 180s 内未就绪` | 慢盘首次初始化超时，或 `.env` 密码与容器已初始化密码不一致 | `docker logs admin-system-mysql` 看进度；密码改过则 `docker compose down mysql` 后重建 |
+| 迁移报 `P1017: Server has closed the connection` | 首次初始化时 entrypoint 的临时服务器（仅开 socket、禁用网络）被误判为就绪，随后关闭 | 已修复（就绪检查改走 TCP）；旧脚本重跑 `bash deploy/install.sh` 即可，MySQL 已就绪，迁移会正常完成 |
 | 8890 起不来 / `nginx: [emerg]` | 端口被占，或已存在同名 nginx 容器 | `ss -tlnp \| grep :8890`、`docker ps -a \| grep nginx` |
 | `git` 报 `dubious ownership` | `install.sh` 把目录 `chown` 给了 `agentportal` | `git config --global --add safe.directory <应用目录>` |
 | `github.com` 拉取/推送超时 | `/etc/hosts` 写死了失效 IP | 删除或更新该条目，或临时用可用 IP 覆盖 |
