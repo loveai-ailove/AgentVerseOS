@@ -58,6 +58,26 @@ interface HubItem {
   kind: "plugin" | "skill";
   spec: string;
 }
+/** 标准清单条目（oc_package + 安装覆盖率） */
+interface PkgRow {
+  id: number;
+  kind: "plugin" | "skill";
+  spec: string;
+  sourceType: string;
+  displayName: string | null;
+  version: string | null;
+  note: string | null;
+  enabled: boolean;
+  createdBy: string | null;
+  stats: { installed: number; pending: number; failed: number };
+}
+interface DeliverResult {
+  status: "installed" | "pending" | "skipped" | "failed";
+  tenantId: string;
+  spec: string;
+  kind: "plugin" | "skill";
+  error?: string;
+}
 
 const PAGE_SIZE = 10;
 
@@ -110,6 +130,15 @@ export function TenantExtensionManager({ tenant }: { tenant: string }) {
   const [hubLoading, setHubLoading] = useState(false);
   const [hubSearched, setHubSearched] = useState(false);
   const [hubErr, setHubErr] = useState("");
+  // 标准清单（平台统一管控，2026-12-01）
+  const [pkgs, setPkgs] = useState<PkgRow[]>([]);
+  const [pkgTotalTenants, setPkgTotalTenants] = useState(0);
+  const [pkgLoading, setPkgLoading] = useState(false);
+  const [pkgSelected, setPkgSelected] = useState<Set<number>>(new Set());
+  const [pkgBusy, setPkgBusy] = useState<string | null>(null);
+  const [pkgTarget, setPkgTarget] = useState<string>("all");
+  const [pkgCustom, setPkgCustom] = useState("");
+  const [deliverResult, setDeliverResult] = useState<{ summary: Record<string, number>; results: DeliverResult[] } | null>(null);
 
   // 配置编辑
   const [configItem, setConfigItem] = useState<Item | null>(null);
@@ -214,6 +243,8 @@ export function TenantExtensionManager({ tenant }: { tenant: string }) {
     setHubSearched(false);
     setHubErr("");
     setSelected(new Set());
+    setPkgSelected(new Set());
+    setDeliverResult(null);
   }, [tenant, kind]);
 
   /** 批量开关：一次写配置 + 一次重启（模板模式只改本地开关图） */
@@ -407,22 +438,155 @@ export function TenantExtensionManager({ tenant }: { tenant: string }) {
     }
   };
 
-  const installFromHub = async (item: HubItem) => {
-    if (!confirm(`从 ClawHub 安装${kind === "skills" ? "技能" : "插件"} ${item.displayName}（${item.spec}）到 ${effTenant}？\n${kind === "skills" ? "技能安装后即时生效。" : "插件安装后会重启容器生效。"}`)) return;
-    setBusy("hub:" + item.spec);
+  /** 直接安装一个 spec 到当前租户（广场搜索结果 / 自定义来源共用） */
+  const installSpecToTenant = async (spec: string, label?: string) => {
+    if (!confirm(`从外部源安装${kind === "skills" ? "技能" : "插件"} ${label || spec}（${spec}）到 ${effTenant}？\n${kind === "skills" ? "技能安装后即时生效。" : "插件安装后会重启容器生效。"}\n非 ClawHub 源（npm:/git:/本地路径）会自动加 --force 确认。`)) return;
+    setBusy("hub:" + spec);
     setError("");
-    setMsg(`正在安装 ${item.displayName} …（安装+校验可能需要 1-2 分钟）`);
+    setMsg(`正在安装 ${label || spec} …（安装+校验可能需要 1-2 分钟）`);
     try {
       await adminFetch("/api/admin/tenants/hub", {
-        body: { tenant: effTenant, action: "install", kind: kind === "skills" ? "skills" : "plugins", spec: item.spec },
+        body: { tenant: effTenant, action: "install", kind: kind === "skills" ? "skills" : "plugins", spec },
       });
-      setMsg(`${kind === "skills" ? "技能" : "插件"} ${item.displayName} 安装完成`);
+      setMsg(`${kind === "skills" ? "技能" : "插件"} ${label || spec} 安装完成`);
       await load(effTenant, kind);
     } catch (e) {
       setMsg("");
       setError(`安装失败：${(e as Error).message}`);
     } finally {
       setBusy(null);
+    }
+  };
+
+  const installFromHub = async (item: HubItem) => installSpecToTenant(item.spec, item.displayName);
+
+  // ---------- 标准清单（统一管控） ----------
+  const loadPackages = useCallback(async () => {
+    setPkgLoading(true);
+    try {
+      const d = await adminFetch<{ items: PkgRow[]; totalTenants: number }>("/api/admin/packages");
+      setPkgs(d.items || []);
+      setPkgTotalTenants(d.totalTenants || 0);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setPkgLoading(false);
+    }
+  }, []);
+
+  const pkgKind: "plugin" | "skill" = kind === "skills" ? "skill" : "plugin";
+  const pkgList = pkgs.filter((p) => p.kind === pkgKind);
+
+  useEffect(() => {
+    if (view === "hub" && isAll) void loadPackages();
+  }, [view, isAll, loadPackages]);
+
+  /** 加入标准清单（不是立即安装） */
+  const addToPackage = async (specRaw: string, displayName?: string, version?: string) => {
+    const spec = specRaw.trim();
+    if (!spec) return;
+    setPkgBusy("add:" + spec);
+    setError("");
+    setMsg("");
+    try {
+      await adminFetch("/api/admin/packages", {
+        body: { action: "create", kind: pkgKind, spec, displayName, version },
+      });
+      setPkgCustom("");
+      await loadPackages();
+      setMsg(`已加入标准清单：${spec}（选中后下发：运行中租户立即安装，休眠租户记待办）`);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setPkgBusy(null);
+    }
+  };
+
+  const setPkgEnabled = async (row: PkgRow, enabled: boolean) => {
+    setPkgBusy("toggle:" + row.id);
+    setError("");
+    setMsg("");
+    try {
+      await adminFetch("/api/admin/packages", { body: { action: "update", id: row.id, enabled } });
+      setPkgs((prev) => prev.map((p) => (p.id === row.id ? { ...p, enabled } : p)));
+      setMsg(`条目 ${row.spec} 已${enabled ? "启用" : "停用"}`);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setPkgBusy(null);
+    }
+  };
+
+  const removeFromPackage = async (row: PkgRow) => {
+    if (!confirm(`从标准清单删除 ${row.spec}？\n已装到容器的插件/技能不会被卸载。`)) return;
+    setPkgBusy("del:" + row.id);
+    setError("");
+    setMsg("");
+    try {
+      await adminFetch("/api/admin/packages", { body: { action: "delete", id: row.id } });
+      setPkgSelected((prev) => {
+        const n = new Set(prev);
+        n.delete(row.id);
+        return n;
+      });
+      await loadPackages();
+      setMsg(`已从清单删除 ${row.spec}`);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setPkgBusy(null);
+    }
+  };
+
+  /** 下发选中条目：全部租户 或 指定租户 */
+  const deliverSelected = async () => {
+    const ids = [...pkgSelected];
+    if (!ids.length) return;
+    const tgt = pkgTarget === "all" ? `全部 ${pkgTotalTenants} 个租户` : pkgTarget;
+    if (!confirm(`将 ${ids.length} 项${pkgKind === "skill" ? "技能" : "插件"} 下发到 ${tgt}？\n运行中租户立即安装（插件整批重启一次），休眠租户记为待办、下次启动自动补装。`)) return;
+    setPkgBusy("deliver");
+    setError("");
+    setMsg("正在下发…（逐个租户串行安装，可能需要 1-3 分钟）");
+    setDeliverResult(null);
+    try {
+      const d = await adminFetch<{ summary: Record<string, number>; results: DeliverResult[] }>("/api/admin/packages", {
+        body: { action: "deliver", ids, targets: pkgTarget === "all" ? "all" : [pkgTarget] },
+      });
+      setDeliverResult({ summary: d.summary || {}, results: d.results || [] });
+      setMsg(
+        `下发完成：安装 ${d.summary?.installed ?? 0}，待办 ${d.summary?.pending ?? 0}，已是最新 ${d.summary?.skipped ?? 0}，失败 ${d.summary?.failed ?? 0}`,
+      );
+      setPkgSelected(new Set());
+      await loadPackages();
+    } catch (e) {
+      setMsg("");
+      setError((e as Error).message);
+    } finally {
+      setPkgBusy(null);
+    }
+  };
+
+  /** 运维兜底：立即对齐目标租户清单（等价于启动时补装） */
+  const fillTargetTenant = async () => {
+    if (pkgTarget === "all") return;
+    setPkgBusy("fill");
+    setError("");
+    setMsg(`正在对齐 ${pkgTarget} 的清单…`);
+    try {
+      const d = await adminFetch<{ installed: string[]; failed: Array<{ spec: string; error?: string }> }>(
+        "/api/admin/packages",
+        { body: { action: "fill", tenant: pkgTarget } },
+      );
+      setMsg(
+        `补装完成：新装 ${d.installed?.length ?? 0}，失败 ${d.failed?.length ?? 0}` +
+          (d.failed?.length ? `（${d.failed.map((f) => f.spec).join("、")}）` : ""),
+      );
+      await loadPackages();
+    } catch (e) {
+      setMsg("");
+      setError((e as Error).message);
+    } finally {
+      setPkgBusy(null);
     }
   };
 
@@ -717,20 +881,21 @@ export function TenantExtensionManager({ tenant }: { tenant: string }) {
             {(["installed", "hub", "secrets"] as const).map((v) => (
               <button
                 key={v}
-                disabled={v === "hub" && isAll}
                 title={
-                  v === "hub" && isAll
-                    ? "广场安装/卸载需选择具体租户"
+                  v === "hub"
+                    ? isAll
+                      ? "标准清单：统一维护「该装哪些」，一键批量下发（休眠租户下次启动补装）"
+                      : "ClawHub 插件/技能广场（含自定义来源）"
                     : v === "secrets"
                       ? "统一凭据库（技能/插件/MCP 的 API Key，AES-GCM 加密）"
                       : undefined
                 }
                 onClick={() => setView(v)}
-                className={`px-4 py-2 text-sm font-medium disabled:cursor-not-allowed disabled:opacity-40 ${
+                className={`px-4 py-2 text-sm font-medium ${
                   view === v ? "bg-indigo-600 text-white" : "bg-white text-gray-600 hover:bg-gray-50"
                 }`}
               >
-                {v === "installed" ? "已安装" : v === "hub" ? "广场" : "凭据库"}
+                {v === "installed" ? "已安装" : v === "hub" ? (isAll ? "标准清单" : "广场") : "凭据库"}
               </button>
             ))}
           </div>
@@ -780,7 +945,7 @@ export function TenantExtensionManager({ tenant }: { tenant: string }) {
       {isAll && kind !== "tools" && (
         <div className="rounded-xl border border-blue-100 bg-blue-50/60 px-4 py-2.5 text-xs text-blue-800">
           「所有租户」= 模板修改模式：开关状态读自统一模板，变更先记录在本地，点「保存为统一模板」写入出厂模板新版本（不碰容器），
-          到「配置同步」页统一下发到全部 {tenants.length} 个租户。广场安装/卸载、单条配置编辑需选择具体租户。
+          到「配置同步」页统一下发到全部 {tenants.length} 个租户。「标准清单」页管「该装哪些插件/技能」：运行中租户立即装，休眠租户下次启动补装。
         </div>
       )}
       {isAll && kind !== "tools" && (
@@ -1133,9 +1298,161 @@ export function TenantExtensionManager({ tenant }: { tenant: string }) {
         </div>
       )}
 
-      {/* ---------- 广场 ---------- */}
+      {/* ---------- 广场 / 标准清单 ---------- */}
       {view === "hub" && (
         <div className="space-y-3">
+          {isAll && (
+            <div className="space-y-3 rounded-2xl bg-white p-4 shadow-sm ring-1 ring-gray-100">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div>
+                  <div className="text-sm font-semibold text-gray-800">标准{kindLabel}清单（统一管控）</div>
+                  <div className="mt-0.5 text-xs text-gray-400">
+                    平台维护「所有租户该装哪些」：运行中租户立即安装（插件整批只重启一次），休眠租户记待办、下次启动自动补装；新建租户开通即装。
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <select
+                    value={pkgTarget}
+                    onChange={(e) => setPkgTarget(e.target.value)}
+                    className="rounded-lg border border-gray-200 px-2 py-1.5 text-sm"
+                    title="下发目标"
+                  >
+                    <option value="all">全部租户（{pkgTotalTenants}）</option>
+                    {tenants.map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.id}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    disabled={!pkgSelected.size || pkgBusy === "deliver"}
+                    onClick={deliverSelected}
+                    className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
+                  >
+                    {pkgBusy === "deliver" ? "下发中…" : `下发选中（${pkgSelected.size}）`}
+                  </button>
+                  <button
+                    disabled={pkgBusy === "fill" || pkgTarget === "all"}
+                    onClick={fillTargetTenant}
+                    title="对选中的单个租户立即对齐清单（不等下次启动）"
+                    className="rounded-lg bg-gray-100 px-3 py-2 text-sm font-medium text-gray-600 hover:bg-gray-200 disabled:opacity-40"
+                  >
+                    {pkgBusy === "fill" ? "补装中…" : "立即补装"}
+                  </button>
+                </div>
+              </div>
+
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-sm">
+                  <thead>
+                    <tr className="border-b border-gray-100 text-xs text-gray-400">
+                      <th className="w-8 px-2 py-2">
+                        <input
+                          type="checkbox"
+                          checked={!!pkgList.length && pkgSelected.size === pkgList.length}
+                          onChange={(e) => setPkgSelected(e.target.checked ? new Set(pkgList.map((p) => p.id)) : new Set())}
+                        />
+                      </th>
+                      <th className="px-4 py-2 font-medium">名称 / 来源</th>
+                      <th className="hidden px-4 py-2 font-medium md:table-cell">覆盖率</th>
+                      <th className="px-4 py-2 font-medium">状态</th>
+                      <th className="px-4 py-2 text-right font-medium">操作</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {pkgLoading && (
+                      <tr>
+                        <td colSpan={5} className="px-4 py-10 text-center text-sm text-gray-400">
+                          加载清单…
+                        </td>
+                      </tr>
+                    )}
+                    {!pkgLoading && pkgList.length === 0 && (
+                      <tr>
+                        <td colSpan={5} className="px-4 py-10 text-center text-sm text-gray-400">
+                          清单为空：搜下方结果点「加入标准清单」，或直接填来源加入
+                        </td>
+                      </tr>
+                    )}
+                    {pkgList.map((p) => (
+                      <tr key={p.id} className="border-b border-gray-50 hover:bg-gray-50/50">
+                        <td className="px-2 py-2.5">
+                          <input
+                            type="checkbox"
+                            checked={pkgSelected.has(p.id)}
+                            onChange={(e) =>
+                              setPkgSelected((prev) => {
+                                const n = new Set(prev);
+                                if (e.target.checked) n.add(p.id);
+                                else n.delete(p.id);
+                                return n;
+                              })
+                            }
+                          />
+                        </td>
+                        <td className="px-4 py-2.5">
+                          <div className="font-medium text-gray-800">{p.displayName || p.spec}</div>
+                          <div className="font-mono text-xs text-gray-400">
+                            {p.spec}
+                            <span className="ml-2 rounded bg-gray-100 px-1.5 py-0.5 text-[10px] text-gray-500">{p.sourceType}</span>
+                            {p.version && <span className="ml-1 text-[10px] text-gray-400">v{p.version}</span>}
+                          </div>
+                        </td>
+                        <td className="hidden px-4 py-2.5 text-xs text-gray-500 md:table-cell">
+                          <span className="text-emerald-600">已装 {p.stats.installed}</span>
+                          <span className="mx-1 text-gray-300">/</span>
+                          <span className={p.stats.pending ? "text-amber-600" : "text-gray-400"}>待办 {p.stats.pending}</span>
+                          {p.stats.failed > 0 && <span className="ml-1 text-red-500">失败 {p.stats.failed}</span>}
+                          <span className="ml-1 text-gray-300">（共 {pkgTotalTenants}）</span>
+                        </td>
+                        <td className="px-4 py-2.5">
+                          <span
+                            className={`rounded px-2 py-0.5 text-xs ${p.enabled ? "bg-emerald-50 text-emerald-600" : "bg-gray-100 text-gray-500"}`}
+                          >
+                            {p.enabled ? "启用" : "停用"}
+                          </span>
+                        </td>
+                        <td className="px-4 py-2.5 text-right">
+                          <button
+                            disabled={pkgBusy === "toggle:" + p.id}
+                            onClick={() => setPkgEnabled(p, !p.enabled)}
+                            className="text-xs text-indigo-600 hover:underline disabled:opacity-50"
+                          >
+                            {p.enabled ? "停用" : "启用"}
+                          </button>
+                          <button
+                            disabled={pkgBusy === "del:" + p.id}
+                            onClick={() => removeFromPackage(p)}
+                            className="ml-3 text-xs text-red-600 hover:underline disabled:opacity-50"
+                          >
+                            删除
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              {deliverResult && (
+                <div className="space-y-1 rounded-xl bg-gray-50 px-4 py-3 text-xs">
+                  <div className="text-gray-600">
+                    下发结果：安装 {deliverResult.summary.installed ?? 0}，待办 {deliverResult.summary.pending ?? 0}，已是最新{" "}
+                    {deliverResult.summary.skipped ?? 0}，失败 {deliverResult.summary.failed ?? 0}
+                  </div>
+                  {deliverResult.results
+                    .filter((r) => r.status === "failed" || r.status === "pending")
+                    .slice(0, 20)
+                    .map((r, i) => (
+                      <div key={i} className={r.status === "failed" ? "text-red-600" : "text-amber-600"}>
+                        {r.tenantId} · {r.spec} · {r.status === "failed" ? `失败：${r.error || "未知错误"}` : "休眠待办（下次启动补装）"}
+                      </div>
+                    ))}
+                </div>
+              )}
+            </div>
+          )}
+
           <div className="flex flex-wrap items-center gap-2">
             <input
               value={hubQ}
@@ -1153,12 +1470,57 @@ export function TenantExtensionManager({ tenant }: { tenant: string }) {
             >
               {hubLoading ? "搜索中…" : "搜索"}
             </button>
-            <span className="text-xs text-gray-400">
-              数据源 ClawHub（容器内 openclaw CLI），安装到当前租户容器
-            </span>
+            {isAll && (
+              <>
+                <span className="ml-2 text-xs text-gray-400">或直接填来源：</span>
+                <input
+                  value={pkgCustom}
+                  onChange={(e) => setPkgCustom(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") void addToPackage(pkgCustom);
+                  }}
+                  placeholder="slug / npm:pkg / git:https://… / skills-sh:owner/repo/slug / 本地路径"
+                  className="w-96 rounded-lg border border-gray-200 px-3 py-2 font-mono text-xs"
+                />
+                <button
+                  disabled={!pkgCustom.trim() || pkgBusy === "add:" + pkgCustom.trim()}
+                  onClick={() => addToPackage(pkgCustom)}
+                  className="rounded-lg bg-emerald-50 px-3 py-2 text-sm font-medium text-emerald-600 hover:bg-emerald-100 disabled:opacity-50"
+                >
+                  加入标准清单
+                </button>
+              </>
+            )}
+            <span className="text-xs text-gray-400">数据源 ClawHub（容器内 openclaw CLI）</span>
           </div>
 
           {hubErr && <div className="rounded-lg bg-amber-50 px-4 py-2 text-sm text-amber-700">{hubErr}</div>}
+
+          {!isAll && (
+            <div className="flex flex-wrap items-center gap-2 rounded-xl border border-dashed border-gray-200 px-3 py-2">
+              <span className="text-xs text-gray-500">广场外来源直接安装到 {tenant}：</span>
+              <input
+                value={pkgCustom}
+                onChange={(e) => setPkgCustom(e.target.value)}
+                placeholder="slug / npm:pkg / git:https://… / skills-sh:owner/repo/slug / 本地路径"
+                className="w-96 rounded-lg border border-gray-200 px-3 py-1.5 font-mono text-xs"
+              />
+              <button
+                disabled={!pkgCustom.trim() || busy === "hub:" + pkgCustom.trim()}
+                onClick={() => installSpecToTenant(pkgCustom.trim())}
+                className="rounded-lg bg-emerald-50 px-3 py-1.5 text-xs font-medium text-emerald-600 hover:bg-emerald-100 disabled:opacity-50"
+              >
+                {busy === "hub:" + pkgCustom.trim() ? "安装中…" : "安装"}
+              </button>
+              <button
+                disabled={!pkgCustom.trim() || pkgBusy === "add:" + pkgCustom.trim()}
+                onClick={() => addToPackage(pkgCustom.trim())}
+                className="rounded-lg bg-indigo-50 px-3 py-1.5 text-xs font-medium text-indigo-600 hover:bg-indigo-100 disabled:opacity-50"
+              >
+                加入标准清单
+              </button>
+            </div>
+          )}
 
           <div className="overflow-x-auto rounded-2xl bg-white shadow-sm ring-1 ring-gray-100">
             <table className="w-full text-left text-sm">
@@ -1208,12 +1570,22 @@ export function TenantExtensionManager({ tenant }: { tenant: string }) {
                     <td className="px-4 py-2.5 text-xs text-gray-500">{x.version}</td>
                     <td className="px-4 py-2.5 text-right">
                       <button
-                        disabled={busy === "hub:" + x.spec}
-                        onClick={() => installFromHub(x)}
-                        className="rounded-lg bg-emerald-50 px-3 py-1.5 text-xs font-medium text-emerald-600 hover:bg-emerald-100 disabled:opacity-50"
+                        disabled={pkgBusy === "add:" + x.spec}
+                        onClick={() => addToPackage(x.spec, x.displayName, x.version)}
+                        title="加入标准清单后统一批量下发（含休眠租户待办）"
+                        className="mr-2 rounded-lg bg-indigo-50 px-3 py-1.5 text-xs font-medium text-indigo-600 hover:bg-indigo-100 disabled:opacity-50"
                       >
-                        {busy === "hub:" + x.spec ? "安装中…" : "安装"}
+                        {pkgBusy === "add:" + x.spec ? "加入中…" : "加入标准清单"}
                       </button>
+                      {!isAll && (
+                        <button
+                          disabled={busy === "hub:" + x.spec}
+                          onClick={() => installFromHub(x)}
+                          className="rounded-lg bg-emerald-50 px-3 py-1.5 text-xs font-medium text-emerald-600 hover:bg-emerald-100 disabled:opacity-50"
+                        >
+                          {busy === "hub:" + x.spec ? "安装中…" : "安装"}
+                        </button>
+                      )}
                     </td>
                   </tr>
                 ))}

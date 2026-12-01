@@ -77,6 +77,35 @@ const IN_FLIGHT = new Map<string, Promise<void>>();
 const FAILURES = new Map<string, { error: string; at: number }>();
 const FAILURE_TTL_MS = 120_000;
 
+/** 标准包补装：同租户同时只跑一个（启动/刷新会反复触发，业务幂等但没必要重复） */
+const PACKAGE_FILL_IN_FLIGHT = new Set<string>();
+
+/**
+ * 容器就绪后对齐标准插件/技能清单（fire-and-forget）：
+ * 新建租户 state 卷为空、休眠租户记了 pending，都在这里补上。
+ */
+function kickPackageFill(username: string): void {
+  if (PACKAGE_FILL_IN_FLIGHT.has(username)) return;
+  PACKAGE_FILL_IN_FLIGHT.add(username);
+  void (async () => {
+    try {
+      const { fillPendingPackages } = await import("./packages");
+      const r = await fillPendingPackages(username);
+      if (r.installed.length || r.failed.length) {
+        console.log(
+          `[provision] 标准包补装 ${username}: 装 ${r.installed.length}${
+            r.failed.length ? ` / 失败 ${r.failed.length}: ${r.failed.map((f) => f.spec).join(",")}` : ""
+          }`,
+        );
+      }
+    } catch (e) {
+      console.error(`[provision] 标准包补装失败 ${username}:`, errMsg(e));
+    } finally {
+      PACKAGE_FILL_IN_FLIGHT.delete(username);
+    }
+  })();
+}
+
 // 宿主防火墙规则是否已在本进程内应用过（系统重启后为 false → 下次调用时幂等重放）
 let firewallApplied = false;
 
@@ -895,6 +924,8 @@ export async function ensureTenantFor(username: string): Promise<ProvisionState>
       }
       await waitForGateway(resolveContainerIp(existing), 18789, 90_000);
       await ensureOwnerDisplayName(username);
+      // 休眠租户记过的 pending 在此补装（含新建租户首次开通后的对齐）
+      kickPackageFill(username);
       return { status: "ready", tenant: existing };
     } catch (e) {
       FAILURES.set(username, { error: errMsg(e), at: Date.now() });
@@ -927,6 +958,8 @@ export async function ensureTenantFor(username: string): Promise<ProvisionState>
       });
 
       await syncNginx();
+      // 新建租户：容器就绪后自动装标准清单
+      kickPackageFill(username);
     } catch (e) {
       FAILURES.set(username, { error: errMsg(e), at: Date.now() });
       // 清理半成品容器（DB 未入库，端口不再生效）

@@ -303,6 +303,47 @@ model OcSecret {
   @@map("oc_secret")
 }
 
+/// 标准插件/技能包清单（2026-12-01）：平台统一维护「该装哪些」
+/// 下发时运行中租户立即安装，休眠租户记 pending，下次启动补装；
+/// 安装产物落在租户 state 卷（~/.openclaw/extensions|git|npm、workspace/skills），重建不丢。
+model OcPackage {
+  id          Int      @id @default(autoincrement())
+  kind        String   @db.VarChar(16) // plugin | skill
+  spec        String   @db.VarChar(255) // ClawHub slug / npm:pkg / git:url / 本地路径
+  sourceType  String   @default("clawhub") @map("source_type") @db.VarChar(16) // clawhub|npm|git|path|skills-sh
+  displayName String?  @map("display_name") @db.VarChar(191)
+  version     String?  @db.VarChar(64)
+  note        String?  @db.VarChar(500)
+  enabled     Boolean  @default(true)
+  createdBy   String?  @map("created_by") @db.VarChar(191)
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  installs OcPackageInstall[]
+
+  @@unique([kind, spec])
+  @@map("oc_package")
+}
+
+/// 租户 × 标准包的安装状态（installed | pending | failed）
+model OcPackageInstall {
+  id          Int       @id @default(autoincrement())
+  tenantId    String    @map("tenant_id") @db.VarChar(191)
+  packageId   Int       @map("package_id")
+  kind        String    @db.VarChar(16)
+  spec        String    @db.VarChar(255) // 安装时的 spec 快照（清单改 spec 后需重装）
+  status      String    @default("pending") @db.VarChar(16)
+  error       String?   @db.VarChar(500)
+  installedAt DateTime? @map("installed_at")
+  updatedAt   DateTime  @updatedAt @map("updated_at")
+
+  pkg OcPackage @relation(fields: [packageId], references: [id], onDelete: Cascade)
+
+  @@unique([tenantId, packageId])
+  @@index([status])
+  @@map("oc_package_install")
+}
+
 /// 租户同步状态：对账结果 + 最后成功同步的模板版本
 model OcTenantSync {
   id              Int       @id @default(autoincrement())

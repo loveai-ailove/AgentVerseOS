@@ -26,6 +26,32 @@ export interface HubResultItem {
   spec: string; // 安装用的 spec
 }
 
+/** 安装来源（决定是否需要 --force 确认非 ClawHub 源） */
+export type InstallSource = "clawhub" | "npm" | "git" | "path" | "skills-sh" | "marketplace";
+
+/**
+ * 从 spec 推断安装来源：
+ *   插件  npm:pkg / git:… / https://…git / 本地路径·压缩包 / marketplace:… / 其余=ClawHub slug
+ *   技能  skills-sh:owner/repo/slug / git:… / 本地路径 / 其余=ClawHub @owner/slug
+ */
+export function detectSource(kind: "plugin" | "skill", spec: string): InstallSource {
+  const s = String(spec || "").trim();
+  if (!s) return "clawhub";
+  if (/^npm:/i.test(s)) return "npm";
+  if (/^skills-sh:/i.test(s)) return "skills-sh";
+  if (/^marketplace:/i.test(s)) return "marketplace";
+  if (/^git[+:]|^git@/i.test(s)) return "git";
+  if (/^https?:\/\//i.test(s)) return /(\.git|github\.com\/[^/]+\/[^/]+)$/i.test(s) ? "git" : kind === "skill" ? "git" : "path";
+  if (/^(\/|\.\/|\.\.\/|~\/|file:)/.test(s)) return "path";
+  if (/\.(tgz|tar\.gz|zip)$/i.test(s)) return "path";
+  return "clawhub";
+}
+
+/** 非 ClawHub 源需要 --force 显式确认（面板无 TTY，不传会直接退出） */
+export function needsForce(source: InstallSource): boolean {
+  return source !== "clawhub";
+}
+
 async function ensureRunning(tenantId: string): Promise<string> {
   const tenant = await prisma.tenant.findUnique({ where: { id: tenantId } });
   if (!tenant) throw new Error(`租户 ${tenantId} 不存在`);
@@ -36,8 +62,8 @@ async function ensureRunning(tenantId: string): Promise<string> {
   return name;
 }
 
-/** 重启容器并等健康（在线时） */
-async function restartTenant(tenantId: string): Promise<void> {
+/** 重启容器并等健康（在线时）——批量安装后统一调用一次 */
+export async function restartTenant(tenantId: string): Promise<void> {
   const name = await ensureRunning(tenantId);
   const { code, stderr } = await run("docker", ["restart", name], 90_000);
   if (code !== 0) throw new Error(`容器重启失败: ${stderr.slice(-300)}`);
@@ -93,31 +119,46 @@ export async function hubSearch(
   return { items };
 }
 
-/** 安装插件（ClawHub 默认源；完成后重启容器加载） */
-export async function installPlugin(tenantId: string, spec: string): Promise<{ status: string; output: string }> {
+/**
+ * 安装插件（不重启）。
+ * 非 ClawHub 源（npm:/git:/本地/marketplace）必须 --force 确认，否则无 TTY 时直接退出；
+ * --force 同时允许覆盖已存在的同名插件（幂等重装）。
+ */
+export async function installPluginRaw(
+  tenantId: string,
+  spec: string,
+  opts: { force?: boolean } = {},
+): Promise<{ output: string }> {
   const name = await ensureRunning(tenantId);
   const s = String(spec || "").trim();
   if (!s || /\s/.test(s)) throw new Error("插件 spec 不合法（含空格）");
-  const { code, stdout, stderr } = await run(
-    "docker",
-    ["exec", "--user", "node", name, "openclaw", "plugins", "install", s, "--accept-capabilities"],
-    300_000,
-  );
+  const args = ["exec", "--user", "node", name, "openclaw", "plugins", "install", s, "--accept-capabilities"];
+  args.push("--acknowledge-install-policy-warning");
+  if (opts.force) args.push("--force");
+  const { code, stdout, stderr } = await run("docker", args, 300_000);
   if (code !== 0) throw new Error(`插件安装失败: ${stderr.slice(-400) || stdout.slice(-400)}`);
-  await restartTenant(tenantId);
-  return { status: "installed+restarted", output: stdout.slice(-500) };
+  return { output: stdout.slice(-500) };
 }
 
-/** 安装技能（ClawHub 默认源；技能按会话加载，无需重启） */
-export async function installSkill(tenantId: string, ref: string): Promise<{ status: string; output: string }> {
+/** 安装插件（完成后重启容器加载） */
+export async function installPlugin(tenantId: string, spec: string, opts: { force?: boolean } = {}): Promise<{ status: string; output: string }> {
+  const { output } = await installPluginRaw(tenantId, spec, opts);
+  await restartTenant(tenantId);
+  return { status: "installed+restarted", output };
+}
+
+/** 安装技能（技能按会话加载，无需重启）；force 允许覆盖已有工作区技能 */
+export async function installSkill(
+  tenantId: string,
+  ref: string,
+  opts: { force?: boolean } = {},
+): Promise<{ status: string; output: string }> {
   const name = await ensureRunning(tenantId);
   const r = String(ref || "").trim();
   if (!r || /\s/.test(r)) throw new Error("技能 ref 不合法（含空格）");
-  const { code, stdout, stderr } = await run(
-    "docker",
-    ["exec", "--user", "node", name, "openclaw", "skills", "install", r],
-    180_000,
-  );
+  const args = ["exec", "--user", "node", name, "openclaw", "skills", "install", r, "--acknowledge-install-policy-warning"];
+  if (opts.force) args.push("--force");
+  const { code, stdout, stderr } = await run("docker", args, 180_000);
   if (code !== 0) throw new Error(`技能安装失败: ${stderr.slice(-400) || stdout.slice(-400)}`);
   return { status: "installed", output: stdout.slice(-500) };
 }
