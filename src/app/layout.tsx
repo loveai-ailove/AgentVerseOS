@@ -2,8 +2,14 @@ import type { Metadata } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "Admin System",
-  description: "Next.js + Prisma 后台权限系统",
+  title: "AgentVerseOS",
+  description: "AgentVerseOS - 企业级 Agents 构建引擎",
+  icons: {
+    icon: "/agentverse-logo.svg",
+    shortcut: "/agentverse-logo.svg",
+    apple: "/icon-192.png",
+  },
+  manifest: "/agentverse.webmanifest",
 };
 
 export default function RootLayout({

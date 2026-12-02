@@ -132,6 +132,14 @@ export function LoginForm({ canBootstrap }: { canBootstrap: boolean }) {
   return (
     <div className="w-full max-w-md rounded-2xl bg-white p-8 shadow-lg">
       <div className="mb-8 text-center">
+        {/* 品牌：AgentVerseOS */}
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img
+          src="/agentverse-logo.svg"
+          alt="AgentVerseOS"
+          className="mx-auto mb-3 h-12 w-12 rounded-xl"
+        />
+        <div className="mb-1 text-lg font-semibold tracking-tight text-gray-900">AgentVerseOS</div>
         <h1 className="text-3xl font-bold text-gray-900">{mode === "register" ? "创建账号" : "管理平台登录"}</h1>
         <p className="mt-2 text-sm text-gray-500">
           {mode === "register" ? "注册后自动开通您的专属 AI 助手" : "(1.0版)"}

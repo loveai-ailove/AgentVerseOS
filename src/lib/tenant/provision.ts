@@ -594,7 +594,7 @@ async function syncNginxInternal(): Promise<void> {
   }
 
   // 2) 生成 nginx 配置
-  const conf = `# AgentPortal 统一入口（AI-Admin-System provisioner 自动生成，勿手改）
+  const conf = `# AgentVerseOS 统一入口（AI-Admin-System provisioner 自动生成，勿手改）
 # 拓扑（网络分段，2026-11-25 跨租户隔离修复）：
 #   员工浏览器 ──▶ :8890 (本容器)
 #     ├── /            → AI-Admin-System (Next 3001，经默认 bridge)：登录页/管理台/官方 UI 静态
@@ -637,6 +637,19 @@ server {
         proxy_send_timeout 1800s;
     }
 
+    # ---------- v14（2026-12-02）：被裁剪的官方页面路由，服务端直接 302 ----------
+    # 背景：员工端只保留 聊天/会话/自动化/个人资料/外观；其余官方页面（系统、活动、日志、
+    # 用量、插件、技能、终端…）仅靠前端 portal-features.js 隐藏，直链（如 /ui/systems）
+    # 仍可进入。这里在 nginx 层再封一道，不依赖浏览器 JS。
+    # 路由清单来源：public/ui/assets/control-ui-connection-*.js 的 path 表（2026.11.5 已核对）。
+    # 设置类：只放行 profile / appearance / sessions，其余回外观页。
+    location ~ ^/ui/settings(?:/(?!profile$|appearance$|sessions$).*)?$ {
+        return 302 /ui/settings/appearance;
+    }
+    location ~ ^/ui/(?:activity|apps|cloud-workers|config|custodian|dashboard|dashboards|debug|logs|meetings|memory-import|plugin|plugins|portals|skills|systems|templates|terminal|usage|workboard|worktrees)(?:/|$) {
+        return 302 /ui/chat;
+    }
+
     # ---------- 官方 UI（SPA）：刷新/直访深路由（如 /ui/chat/main）回退 index.html ----------
     # 官方 UI 是 history 路由，Next public/ 静态托管没有 SPA 回退，直接刷新会 404。
     # 策略：带扩展名的资产（js/css/font/图片）直通；其余 /ui/ 文档请求一律交给 index.html，
@@ -660,8 +673,8 @@ server {
         sub_filter_once on;   # text/html 在默认 sub_filter_types 中，显式声明会告警
         sub_filter '<html ' '<html data-openclaw-control-ui-base-path="/ui" ';
         sub_filter '<head>' '<head><base href="/ui/"><script src="portal-features.js" defer></script>';
-        # v11.3（2026-11-27）：初始标签页标题去 OpenClaw 化（防 JS 加载前闪现）
-        sub_filter '<title>OpenClaw Control</title>' '<title>AgentPortal</title>';
+        # v11.3（2026-11-27）/ v14（2026-12-02）：初始标签页标题去 OpenClaw 化（防 JS 加载前闪现）
+        sub_filter '<title>OpenClaw Control</title>' '<title>AgentVerseOS</title>';
     }
 
     location ~* ^/ui/.*\\.[a-z0-9]+$ {
@@ -682,8 +695,8 @@ server {
         sub_filter_once on;   # text/html 在默认 sub_filter_types 中，显式声明会告警
         sub_filter '<html ' '<html data-openclaw-control-ui-base-path="/ui" ';
         sub_filter '<head>' '<head><base href="/ui/"><script src="portal-features.js" defer></script>';
-        # v11.3（2026-11-27）：初始标签页标题去 OpenClaw 化（防 JS 加载前闪现）
-        sub_filter '<title>OpenClaw Control</title>' '<title>AgentPortal</title>';
+        # v11.3（2026-11-27）/ v14（2026-12-02）：初始标签页标题去 OpenClaw 化（防 JS 加载前闪现）
+        sub_filter '<title>OpenClaw Control</title>' '<title>AgentVerseOS</title>';
     }
     # ---------- auth_request 子请求端点（仅 internal）----------
     location = /_internal/ticket-check {

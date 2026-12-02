@@ -129,8 +129,11 @@ export function AdminSidebar({
   const sidebarContent = (
     <>
       <div className="flex items-center justify-between px-6 py-5">
-        <Link href="/admin" className="text-lg font-semibold text-gray-900" onClick={onClose}>
-          Admin System
+        <Link href="/admin" className="flex items-center gap-2 text-lg font-semibold text-gray-900" onClick={onClose}>
+          {/* 品牌：AgentVerseOS（logo 与聊天 UI / 浏览器标签页保持一致） */}
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img src="/agentverse-logo.svg" alt="AgentVerseOS" className="h-7 w-7 shrink-0 rounded-md" />
+          <span>AgentVerseOS</span>
         </Link>
         <div className="flex items-center gap-1">
           {collapseToggle}

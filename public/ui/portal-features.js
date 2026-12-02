@@ -1,5 +1,5 @@
 /*
- * portal-features.js — AgentPortal 员工端 UI 特性隐藏层（v13, 2026-11-27）
+ * portal-features.js — AgentVerseOS 员工端 UI 特性隐藏层（v14, 2026-12-02）
  *
  * 背景：员工端直接托管官方 OpenClaw Control UI。企业内场景按用户要求裁剪：
  *   1) 聊天页右上角：会话访问权限 / 详情 / 面板
@@ -184,7 +184,7 @@
  *      收起态 display:none，展开态显示。（搜索/主页按钮是裁剪隐藏项，不命名。）
  *   C) 顶部品牌 = 官方智能体 chip 改造（v13 改）：rail 首位官方 agent card（智能体头像，
  *      后台可换）保留，展开态把官方隐藏的 .sidebar-agent-card__text 放开，JS 把名称
- *      槽（.sidebar-agent-card__name-text）重写为 "AgentPortal"（幂等，官方改名才重渲染）；
+ *      槽（.sidebar-agent-card__name-text）重写为 "AgentVerseOS"（幂等，官方改名才重渲染）；
  *      不再注入独立 favicon 品牌块（v12 的 portal-rail-brand 已删）。
  *   D) 展开/收起切换钮：portal-rail-toggle 注入 rail 末尾（收起态 36px chevron 图标钮，
  *      展开态整行图标+收起/展开文案）。
@@ -206,6 +206,23 @@
  *   ⚠ 右侧面板保持隐藏（v11 决策）：ensureRightPanelClosed() 加载时若检测到
  *      sidebar-region--open（v11 自动展开写入的 per-session 持久化 settings）则程序化
  *      click 官方隐藏 toggle 走官方 handler 关闭并回写 closed，用户无再开入口。
+ *
+ * v14(2026-12-02 用户定案) 三项变更：
+ *   A) 品牌统一 AgentVerseOS：document.title 替换（OpenClaw/AgentPortal → AgentVerseOS）、
+ *      rail 智能体卡名称槽 → AgentVerseOS、智能体卡头像统一为 AgentVerse logo
+ *      （官方头像是后台智能体头像，可能是文字头像/空头像）。
+ *   B) 聊天模型选择器裁剪：账号区（section.chat-controls__provider-model-group 内
+ *      .chat-controls__account-heading / [data-chat-account-option]，部署 bundle
+ *      chat-model-picker-panel 已验证）整块隐藏；“管理模型”入口隐藏（空模型目录时的
+ *      [data-chat-model-setup] = chat.modelControls.emptyModelsAction +
+ *      .chat-controls__model-catalog-action + provider 行齿轮 [data-chat-model-provider-settings]）。
+ *      模型本身由管理端“模型目录”统一维护，员工端不需要这些入口。
+ *   C) 路由由黑名单改白名单（用户反馈：/ui/systems 等隐藏功能仍能直链进入）。官方路由表
+ *      （control-ui-connection 已验证）：/activity /apps /custodian /dashboard /dashboards
+ *      /debug /logs /meetings /memory-import /plugin /plugins /portals /skills /systems
+ *      /templates /terminal /usage /workboard /worktrees /cloud-workers + /settings/* 其余项。
+ *      本层只放行 ALLOWED_ROUTES（首页/会话/新建/自动化），其余一律重定向；
+ *      服务端另有 nginx 302 兜底（provision.ts 模板），改配置后无需依赖 JS。
  */
 (function () {
   "use strict";
@@ -265,7 +282,18 @@
     // 会话行 hover 归档按钮（部署 bundle 模板 data-sidebar-session-archive 已验证）
     "[data-sidebar-session-archive]",
     // 会话 hover 卡片的创建者 attribution 区块
-    ".hovercard__attribution"
+    ".hovercard__attribution",
+    // v14(2026-12-02)：模型选择器 —— 账号区整块（:has 精准命中 section 根，子项列全兜底）、
+    // “管理模型”入口（空目录 setup 动作 / 模型目录动作 / provider 行齿轮）
+    ".chat-controls__provider-model-group:has(.chat-controls__account-heading)",
+    "[data-chat-account-selection]",
+    ".chat-controls__account-heading",
+    "[data-chat-account-group-toggle]",
+    "[data-chat-account-option]",
+    ".chat-controls__provider-settings",
+    "[data-chat-model-provider-settings]",
+    ".chat-controls__model-catalog-action",
+    "[data-chat-model-setup]"
   ].join(",") + "{display:none !important}";
 
   var STATIC_CSS = [
@@ -296,7 +324,7 @@
     ".shell.portal-rail-expanded:not(.shell--mobile-nav) .sidebar-rail .portal-rail-label{display:inline}",
     // v13: 顶部品牌 = 官方智能体卡（logo 是后台管理的智能体头像，可换）——展开态放开
     // 官方 rail 隐藏的 .sidebar-agent-card__text（0,5,0 > 官方 .sidebar-rail 规则 0,2,0），
-    // 按钮整行化（头像+文字）；名称槽文字由 brandAgentCard() 重写为 "AgentPortal"
+    // 按钮整行化（头像+文字）；名称槽文字由 brandAgentCard() 重写为 "AgentVerseOS"
     ".shell.portal-rail-expanded:not(.shell--mobile-nav) .sidebar-rail .sidebar-agent-card{width:100%;max-width:100%}",
     ".shell.portal-rail-expanded:not(.shell--mobile-nav) .sidebar-rail .sidebar-agent-card__main{flex:0 0 auto;width:100%;min-width:0;height:36px;justify-content:flex-start;gap:10px;padding:0 10px}",
     ".shell.portal-rail-expanded:not(.shell--mobile-nav) .sidebar-rail .sidebar-agent-card__text{display:flex;flex-direction:row;align-items:center;gap:0}",
@@ -315,7 +343,13 @@
     ".shell.portal-rail-expanded:not(.shell--mobile-nav) .portal-rail-toggle{width:100%;min-width:0;height:36px;flex:0 0 auto;justify-content:flex-start;gap:10px;padding:0 10px;border-radius:10px}",
     // 展开/收起动画对称（官方 grid 原本无 duration；同特异性+晚于官方样式表 → 覆盖生效）
     ".shell--navigation-rail:not(.shell--mobile-nav){transition-property:grid-template-rows,grid-template-columns;transition-duration:.18s;transition-timing-function:ease}",
-    ".sidebar-rail{transition:flex-basis .18s ease}"
+    ".sidebar-rail{transition:flex-basis .18s ease}",
+    // v14(2026-12-02)：智能体卡头像统一为 AgentVerse logo。
+    // 官方头像根节点 = [class*=identity-avatar--agent]（可能是 <img src=favicon.svg>，也可能是
+    // 包含 .identity-avatar__image/__text/__hat 的 span，部署 bundle yk 组件已验证）→
+    // 背景铺 logo，并隐盖子节点（文字头像 / 龙虾图标 / 帽子装饰）。
+    "nav.sidebar-rail .sidebar-agent-card [class*=\"identity-avatar--agent\"],nav.sidebar-rail .sidebar-agent-card openclaw-agent-avatar{background:url(/ui/agentverse-logo.svg) center/100% 100% no-repeat !important;border-radius:6px !important;overflow:hidden !important}",
+    "nav.sidebar-rail .sidebar-agent-card [class*=\"identity-avatar--agent\"]>*{visibility:hidden !important}"
   ].join("\n");
 
   // 设置页裁剪（v5）：按 href 路由路径匹配，语言无关（部署 bundle 已验证的路由表）
@@ -327,17 +361,13 @@
     "/settings/appearance"
   ]);
 
-  // 顶级路由（非 /settings/* 前缀）：员工端不应直达，直接访问时回首页
-  var BLOCKED_TOP_PATHS = new Set(["/debug", "/logs", "/usage", "/custodian", "/plugins", "/skills", "/mcp"]);
-  // v11: "页面"视图已隐藏（rail pages 按钮 + nav 条目），这些顶级页面路由禁止直达 → 回聊天页
-  // （部署 bundle 路由表 control-ui-connection 已验证：/activity /meetings /apps /portals
-  //   /dashboards /dashboard /templates /terminal 均为独立顶级路由）
-  // v11.2(2026-11-27 用户反馈)：这些路由带子路径（如 /activity/<personId>、activity-route
-  //   已验证 personId 参数），守卫改前缀匹配，否则子路径深链直接绕过拦截
-  var BLOCKED_CHAT_PATHS = new Set([
-    "/activity", "/meetings", "/apps", "/portals",
-    "/dashboards", "/dashboard", "/templates", "/terminal"
-  ]);
+  // v14(2026-12-02 用户定案)：路由改白名单（取代原来的 BLOCKED_TOP_PATHS/BLOCKED_CHAT_PATHS 黑名单）。
+  // 原因：黑名单靠人工维护，官方路由表新增/遗漏一项（如 /systems）时直链就能进被隐藏的功能。
+  // 现在只放行员工端保留的页面，其余（/systems /activity /apps /meetings /portals /dashboards
+  // /dashboard /templates /terminal /debug /logs /usage /custodian /plugins /plugin /skills
+  // /worktrees /workboard /cloud-workers /memory-import /settings/* 其余项）全部重定向。
+  // 官方路由表：public/ui/assets/control-ui-connection-*.js 的 path 清单（2026.11.5 已核对）。
+  var ALLOWED_ROUTES = ["/", "/chat", "/new", "/sessions", "/automations", "/cron"];
 
   // 页面内容裁剪（v5, 2026-11-26）：zh 为主、en 兜底，全部对照部署 locale 验证
   var PROFILE_PATH = "/settings/profile";
@@ -423,30 +453,27 @@
     }
   }
 
-  // 前缀匹配：被禁顶级路由及其全部子路径（如 /activity/<personId>、/dashboards/<id>）都拦
-  function blockedBy(prefixSet, p) {
-    var hit = null;
-    prefixSet.forEach(function (b) {
-      if (!hit && (p === b || p.indexOf(b + "/") === 0)) hit = b;
-    });
-    return hit;
+  // 前缀匹配：本路径或其全部子路径（如 /activity/<personId>、/dashboards/<id>、/chat/<sessionKey>）
+  function underPrefix(p, b) {
+    return p === b || p.indexOf(b + "/") === 0;
   }
 
-  // 深链守卫：直接输入被隐藏的设置路由 → 重定向到保留页；被禁顶级路由（含子路径） → 回首页/聊天页
+  // v14：路由是否属于员工端保留页面（设置侧栏白名单 + 顶级保留路由）
+  function routeAllowed(p) {
+    if (KEEP_SETTINGS_PATHS.has(p)) return true;
+    for (var i = 0; i < ALLOWED_ROUTES.length; i++) {
+      if (underPrefix(p, ALLOWED_ROUTES[i])) return true;
+    }
+    return false;
+  }
+
+  // 深链守卫：不在白名单 → 设置类回 /settings/appearance，其余回聊天页（v14 白名单）
   function guardSettingsRoute() {
     var p = normPath(location.pathname);
-    var target = null;
-    if (p.indexOf("/settings") === 0 && !KEEP_SETTINGS_PATHS.has(p)) {
-      target = BASE + "/settings/appearance";
-    } else if (blockedBy(BLOCKED_TOP_PATHS, p)) {
-      target = BASE + "/";
-    } else if (blockedBy(BLOCKED_CHAT_PATHS, p)) {
-      target = BASE + "/chat"; // v11（v11.2 改前缀匹配：/activity/gateway-owner 这类子路径也拦）
-    }
-    if (target) {
-      window.history.replaceState({}, "", target);
-      window.dispatchEvent(new PopStateEvent("popstate", { state: {} }));
-    }
+    if (routeAllowed(p)) return;
+    var target = p.indexOf("/settings") === 0 ? BASE + "/settings/appearance" : BASE + "/chat";
+    window.history.replaceState({}, "", target);
+    window.dispatchEvent(new PopStateEvent("popstate", { state: {} }));
   }
 
   // ---- v5(2026-11-26): 页面内容裁剪（个人资料 / 外观）----
@@ -527,6 +554,23 @@
     hideRowsByTitle(document.body, HIDE_APPEARANCE_ROW_TITLES, "appearance-row");
   }
 
+  // v14(2026-12-02)：聊天模型选择器裁剪（账号区 / 管理模型入口）——
+  // CSS（含 :has()）已覆盖，这里做 DOM 兜底（不支持 :has 的旧浏览器、以及重新打开面板时的新节点）。
+  // 账号区根 = section.chat-controls__provider-model-group（内含 .chat-controls__account-heading）；
+  // 管理模型 = [data-chat-model-setup]（空目录文案 chat.modelControls.emptyModelsAction）
+  //            + provider 行齿轮 [data-chat-model-provider-settings] + .chat-controls__model-catalog-action。
+  function applyModelPickerTrim() {
+    var headings = document.querySelectorAll(".chat-controls__account-heading");
+    for (var i = 0; i < headings.length; i++) {
+      var sec = headings[i].closest ? headings[i].closest(".chat-controls__provider-model-group") : null;
+      hideEl(sec || headings[i], "model-account");
+    }
+    var setupEls = document.querySelectorAll(
+      "[data-chat-model-setup],[data-chat-model-provider-settings],.chat-controls__model-catalog-action"
+    );
+    for (var j = 0; j < setupEls.length; j++) hideEl(setupEls[j], "model-setup");
+  }
+
   // ---- v10(2026-11-26): 头像"身份和应用菜单"(.sidebar-identity-menu) 裁剪 + 退出登录注入 ----
   // v9 失败原因：用 .session-menu__* 类名（部署 bundle 中不存在）→ gate 永不命中。
   // v10 按 rA 菜单渲染器真实 DOM 重写（部署 bundle 2026.11.5 已验证）：
@@ -602,7 +646,7 @@
     }
     var details = clone.querySelector(".oc-menu-item__details");
     if (details) details.remove();
-    clone.title = "退出 Portal 账号（当前 AI 数据保留）";
+    clone.title = "退出 AgentVerseOS 账号（当前 AI 数据保留）";
     clone.addEventListener("click", function () {
       if (!window.confirm("确定退出登录吗？")) return;
       clone.disabled = true;
@@ -768,6 +812,7 @@
       applySettingsTrim();
       applyProfileTrim();
       applyAppearanceTrim();
+      applyModelPickerTrim();
       applyDockTrim();
       applyIdentityMenuTrim();
     });
@@ -780,6 +825,7 @@
     applySettingsTrim();
     applyProfileTrim();
     applyAppearanceTrim();
+    applyModelPickerTrim();
     applyDockTrim();
     applyIdentityMenuTrim();
     guardSettingsRoute();
@@ -1071,9 +1117,9 @@
     if (railToggle && document.body.contains(railToggle)) syncRailToggleContent(expanded);
   }
 
-  // v13: 顶部品牌（用户定案）：不再注入独立 favicon 块（v12 的 portal-rail-brand 已删）——
-  // 保留 rail 首位官方智能体卡（头像 = 后台管理的智能体 logo，可换），展开态由 CSS 放开
-  // 官方隐藏的 .sidebar-agent-card__text 并整行化，本函数把名称槽重写为 "AgentPortal"。
+  // v13/v14: 顶部品牌（用户定案）：不注入独立 favicon 块（v12 的 portal-rail-brand 已删）——
+  // 保留 rail 首位官方智能体卡（头像由 CSS 统一为 AgentVerse logo），展开态由 CSS 放开
+  // 官方隐藏的 .sidebar-agent-card__text 并整行化，本函数把名称槽重写为 "AgentVerseOS"。
   // 名称槽 = 官方 hover-marquee（nM 组件）：外层元素 class=sidebar-agent-card__name-text，
   // 内层 .hover-marquee__text 才是文字节点（bundle fR/hR 模板 + hover-marquee css 已验证）。
   // 幂等：值不同才写；官方改名重渲染时由 rAF tick 覆盖回（tick 每帧跑，总能赢）。
@@ -1083,7 +1129,7 @@
     var nameEl = card.querySelector(".sidebar-agent-card__name-text");
     if (!nameEl) return;
     var txt = nameEl.querySelector(".hover-marquee__text") || nameEl;
-    if (txt.textContent !== "AgentPortal") txt.textContent = "AgentPortal";
+    if (txt.textContent !== "AgentVerseOS") txt.textContent = "AgentVerseOS";
   }
 
   // v13 的「会话列表」开关钮（injectRailListToggle 等）已按用户 2026-11-27 要求删除：
@@ -1165,15 +1211,16 @@
   // 官方 syncDocumentTitle() 用 theme.branding.brandName（默认 "OpenClaw"）写 document.title
   // （格式如 "OpenClaw Control" / "<会话> · OpenClaw"，部署 bundle @417637 已验证）。
   // 主题品牌化需 per-profile 预置（官方 theme 系统），此处用轻量标题覆盖兜底：
-  // 出现 "OpenClaw" 即替换为 "AgentPortal"。rAF tick 覆盖路由切换（DOM 变更必触发），
-  // 1s interval 兜底无 DOM 变更的标题改写。
-  var BRAND_TITLE = "AgentPortal";
+  // 出现 "OpenClaw" / "AgentPortal" 即替换为 "AgentVerseOS"（v14）。rAF tick 覆盖路由切换
+  // （DOM 变更必触发），1s interval 兜底无 DOM 变更的标题改写。
+  var BRAND_TITLE = "AgentVerseOS";
   var titleTimer = 0;
   function fixDocumentTitle() {
     var t = document.title;
-    if (t && t.indexOf("OpenClaw") !== -1) {
-      document.title = t.split("OpenClaw").join(BRAND_TITLE);
-    }
+    if (!t) return;
+    if (t.indexOf("OpenClaw") !== -1) t = t.split("OpenClaw").join(BRAND_TITLE);
+    if (t.indexOf("AgentPortal") !== -1) t = t.split("AgentPortal").join(BRAND_TITLE);
+    if (document.title !== t) document.title = t;
   }
 
   function injectPatchCss() {
