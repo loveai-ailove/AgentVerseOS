@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { getCurrentUser } from "@/lib/auth/current-user";
+import { userEntryOrigin } from "@/lib/tenant/public-origin";
 
 /**
  * UI 引导页（服务端路由）
@@ -21,12 +22,9 @@ import { getCurrentUser } from "@/lib/auth/current-user";
 export async function GET(request: Request) {
   const url = new URL(request.url);
   const tenant = url.searchParams.get("tenant") ?? "";
-  // 经 nginx 反代时 request.url 是上游地址（localhost:3001），
-  // 真实 origin 要从 X-Forwarded-Host/Proto 取（与 chat-handoff 一致）
-  const forwardedHost = request.headers.get("x-forwarded-host");
-  const host = forwardedHost ?? request.headers.get("host") ?? "localhost:3001";
-  const proto = request.headers.get("x-forwarded-proto") ?? "http";
-  const origin = `${proto}://${host}`;
+  // 统一用「用户入口」origin（与 chat-handoff 一致），保证未登录跳转也落在
+  // nginx（/ui、/oc 只在 nginx 上可用），而不是当前请求端口（可能是管理端 3001）。
+  const origin = userEntryOrigin(request);
 
   if (!/^[a-zA-Z0-9_-]{1,64}$/.test(tenant)) {
     return NextResponse.redirect(new URL("/login", origin), 302);

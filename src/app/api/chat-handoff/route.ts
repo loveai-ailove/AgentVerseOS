@@ -6,6 +6,7 @@ import {
   TICKET_COOKIE_NAME,
 } from "@/lib/auth/ticket";
 import { ensureTenantFor } from "@/lib/tenant/provision";
+import { userEntryOrigin } from "@/lib/tenant/public-origin";
 
 /**
  * 聊天 handoff 签发（trusted-proxy 生产架构 + 自动开通）
@@ -122,11 +123,10 @@ export async function GET(request: Request) {
     tenantId: tenant,
   });
 
-  // 浏览器可达的统一入口 = 本站 origin（nginx 反代 /oc/<tid>/）
-  const forwardedHost = request.headers.get("x-forwarded-host");
-  const host = forwardedHost ?? request.headers.get("host") ?? "localhost:8890";
-  const proto = request.headers.get("x-forwarded-proto") ?? "http";
-  const origin = `${proto}://${host}`;
+  // 跳转目标固定为「用户统一入口」（nginx 的 8890），不能用当前请求 host：
+  // 若用户在管理端 3001 登录普通账号，用请求 host 会拼出 3001/ui → Next 404。
+  // /ui 的 SPA 回退与 /oc/<tid>/ 反代只在 nginx 上存在。
+  const origin = userEntryOrigin(request);
 
   // 不再在 URL 里带 gatewayUrl 参数：参数与 UI 已存设置不一致时会触发
   // "Switch to other Gateway?" 确认框。改由服务端引导页预写 localStorage。
