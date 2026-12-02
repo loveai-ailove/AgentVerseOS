@@ -298,6 +298,14 @@ function applyModelSection(
   cfg.agents = agents;
 }
 
+/**
+ * 2026-12-02 用户定案：员工端聊天 UI 侧栏智能体卡头像统一用 AgentVerse logo。
+ * 值＝/ui 下静态资源（public/ui/agentverse-logo.svg），control-ui 头像解析器
+ * （resourceBasePath 内路径）直出，不写死 host:port。管理端「智能体配置 → 身份 →
+ * 头像」可改为其他 URL；已有租户保留各自定制，只在全新租户配置里写默认值。
+ */
+const AGENT_LOGO_AVATAR = "/ui/agentverse-logo.svg";
+
 function buildOpenclawJson(
   token: string,
   trustedProxyIp: string,
@@ -353,7 +361,7 @@ function buildOpenclawJson(
           // 会让 control-ui 显示一个未配置的模型（models list 实测会列出它）
           ...(primaryModel ? { model: { primary: primaryModel } } : {}),
         },
-        entries: { main: {} },
+        entries: { main: { identity: { avatar: AGENT_LOGO_AVATAR } } },
       },
       // P1（2026-11-26）：联网搜索/网页抓取出厂默认开；管理端「智能体配置」可按租户关
       tools: {

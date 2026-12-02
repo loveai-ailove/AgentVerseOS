@@ -209,8 +209,10 @@
  *
  * v14(2026-12-02 用户定案) 三项变更：
  *   A) 品牌统一 AgentVerseOS：document.title 替换（OpenClaw/AgentPortal → AgentVerseOS）、
- *      rail 智能体卡名称槽 → AgentVerseOS、智能体卡头像统一为 AgentVerse logo
- *      （官方头像是后台智能体头像，可能是文字头像/空头像）。
+ *      rail 智能体卡名称槽 → AgentVerseOS。
+ *      ⚠ 头像不在本层改：2026-12-02 用户定案走管理端「智能体配置 → 身份 → 头像」
+ *      （identity.avatar = /ui/agentverse-logo.svg），本层不得用 CSS 覆盖/隐藏官方
+ *      头像节点（v14 初版用 background+visibility:hidden 覆盖，导致侧栏出现空白圆圈）。
  *   B) 聊天模型选择器裁剪：账号区（section.chat-controls__provider-model-group 内
  *      .chat-controls__account-heading / [data-chat-account-option]，部署 bundle
  *      chat-model-picker-panel 已验证）整块隐藏；“管理模型”入口隐藏（空模型目录时的
@@ -343,13 +345,7 @@
     ".shell.portal-rail-expanded:not(.shell--mobile-nav) .portal-rail-toggle{width:100%;min-width:0;height:36px;flex:0 0 auto;justify-content:flex-start;gap:10px;padding:0 10px;border-radius:10px}",
     // 展开/收起动画对称（官方 grid 原本无 duration；同特异性+晚于官方样式表 → 覆盖生效）
     ".shell--navigation-rail:not(.shell--mobile-nav){transition-property:grid-template-rows,grid-template-columns;transition-duration:.18s;transition-timing-function:ease}",
-    ".sidebar-rail{transition:flex-basis .18s ease}",
-    // v14(2026-12-02)：智能体卡头像统一为 AgentVerse logo。
-    // 官方头像根节点 = [class*=identity-avatar--agent]（可能是 <img src=favicon.svg>，也可能是
-    // 包含 .identity-avatar__image/__text/__hat 的 span，部署 bundle yk 组件已验证）→
-    // 背景铺 logo，并隐盖子节点（文字头像 / 龙虾图标 / 帽子装饰）。
-    "nav.sidebar-rail .sidebar-agent-card [class*=\"identity-avatar--agent\"],nav.sidebar-rail .sidebar-agent-card openclaw-agent-avatar{background:url(/ui/agentverse-logo.svg) center/100% 100% no-repeat !important;border-radius:6px !important;overflow:hidden !important}",
-    "nav.sidebar-rail .sidebar-agent-card [class*=\"identity-avatar--agent\"]>*{visibility:hidden !important}"
+    ".sidebar-rail{transition:flex-basis .18s ease}"
   ].join("\n");
 
   // 设置页裁剪（v5）：按 href 路由路径匹配，语言无关（部署 bundle 已验证的路由表）
@@ -1118,7 +1114,8 @@
   }
 
   // v13/v14: 顶部品牌（用户定案）：不注入独立 favicon 块（v12 的 portal-rail-brand 已删）——
-  // 保留 rail 首位官方智能体卡（头像由 CSS 统一为 AgentVerse logo），展开态由 CSS 放开
+  // 保留 rail 首位官方智能体卡（头像由管理端「智能体配置 → 身份 → 头像」写入
+  // identity.avatar = /ui/agentverse-logo.svg，本层不碰头像节点），展开态由 CSS 放开
   // 官方隐藏的 .sidebar-agent-card__text 并整行化，本函数把名称槽重写为 "AgentVerseOS"。
   // 名称槽 = 官方 hover-marquee（nM 组件）：外层元素 class=sidebar-agent-card__name-text，
   // 内层 .hover-marquee__text 才是文字节点（bundle fR/hR 模板 + hover-marquee css 已验证）。

@@ -24,6 +24,10 @@ interface PersonaFile {
 }
 type Restart = "never" | "if-running" | "always";
 
+/** 平台内置品牌头像（员工端聊天 UI 侧栏智能体卡显示）：/ui 下静态资源，
+ *  control-ui 头像解析器对 resourceBasePath 内路径直出，不写死 host:port。 */
+const AGENT_LOGO_AVATAR = "/ui/agentverse-logo.svg";
+
 const RESTART_OPTS: Array<{ v: Restart; label: string }> = [
   { v: "if-running", label: "仅运行中重启" },
   { v: "never", label: "不重启（下次启动生效）" },
@@ -289,6 +293,20 @@ export function TenantAgentManager({ tenant }: { tenant: string }) {
                           }}
                         />
                       </label>
+                      <button
+                        type="button"
+                        disabled={saving}
+                        onClick={() =>
+                          setSettings({
+                            ...settings,
+                            identity: { ...settings.identity, avatar: AGENT_LOGO_AVATAR },
+                          })
+                        }
+                        title={`填入平台内置 AgentVerse logo（${AGENT_LOGO_AVATAR}），保存后员工端智能体卡显示该图标`}
+                        className="rounded-lg bg-gray-100 px-3 py-1.5 text-xs font-medium text-gray-600 hover:bg-gray-200 disabled:opacity-50"
+                      >
+                        使用 AgentVerse logo
+                      </button>
                       {settings.identity.avatar && (
                         <img
                           src={settings.identity.avatar}
