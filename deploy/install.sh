@@ -101,7 +101,7 @@ else
   fix_secret TICKET_SECRET 32
   fix_secret PANEL_SECRET_KEY 32
 fi
-echo "    !! 上线前请编辑 $APP_DIR/.env：数据库密码、TENANT_MODEL_*（模型 API）、TENANT_PUBLIC_HOST"
+echo "    !! 上线前请编辑 $APP_DIR/.env：数据库密码、TENANT_PUBLIC_HOST（模型在管理后台「模型配置」添加并下发）"
 
 ENTRY_PORT="$(env_val TENANT_ENTRY_PORT)"
 ENTRY_PORT="${ENTRY_PORT:-8890}"
@@ -334,7 +334,7 @@ echo ""
 echo " 首次登录：空库时访问 /login 点「初始化系统默认数据」（admin / Admin123!），登录后立即改密"
 echo " 上线前必改 .env："
 echo "   - DATABASE_PASSWORD / MYSQL_ROOT_PASSWORD（保持一致，改后需重建 mysql 容器）"
-echo "   - TENANT_MODEL_BASE_URL / TENANT_MODEL_API_KEY / TENANT_MODEL_ID（内部模型 API）"
+echo "   - 模型在管理后台「模型配置」添加，再点「下发到全部租户」（目录为空时租户不显示模型）"
 echo "   - TENANT_PUBLIC_HOST（用户浏览器可访问的部署机地址）"
 echo "   - ALLOW_SELF_REGISTER（受控分发场景设 0）"
 echo " 改完执行：systemctl restart agentportal-admin"

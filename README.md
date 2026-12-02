@@ -47,7 +47,7 @@ Docker Engine + Compose v2。生产部署前请先跑 [DEPLOY.md](./DEPLOY.md) �
 ```bash
 cd /opt/agentportal/AI-Admin-System
 sudo bash deploy/install.sh    # 幂等：依赖 → .env → 迁移 → MySQL/nginx 容器 → systemd → build
-sudo -u agentportal vi .env    # 数据库密码、PANEL_SECRET_KEY、TENANT_MODEL_*、TENANT_PUBLIC_HOST
+sudo -u agentportal vi .env    # 数据库密码、PANEL_SECRET_KEY、TENANT_PUBLIC_HOST（模型在后台「模型配置」添加）
 sudo systemctl restart agentportal-admin
 ```
 

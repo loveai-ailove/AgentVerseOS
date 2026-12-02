@@ -253,8 +253,10 @@ async function ensureNginxAttached(t: { id: string; gatewayPort: number; contain
 
 // ---------- 容器 ----------
 
-/** 租户模型配置：目录（oc_model）优先，目录为空回退 env 单模型；同时给出默认主模型 */
-async function buildTenantModelConfig(): Promise<{ models: Record<string, unknown>; primaryModel: string }> {
+/** 租户模型配置：唯一来源是平台模型目录（oc_model）。
+ *  目录为空 → 显式写空 providers 且不设默认主模型（不读 .env 兜底），
+ *  否则 control-ui 会列出实际不可用的兜底模型（如 szr/Qwen3.8）误导用户。 */
+async function buildTenantModelConfig(): Promise<{ models: Record<string, unknown>; primaryModel: string | null }> {
   try {
     const { buildProvidersFromCatalog, defaultPrimaryModelFromCatalog } = await import("./catalog");
     const fromCatalog = await buildProvidersFromCatalog();
@@ -262,43 +264,45 @@ async function buildTenantModelConfig(): Promise<{ models: Record<string, unknow
       return { models: fromCatalog, primaryModel: await defaultPrimaryModelFromCatalog() };
     }
   } catch (e) {
-    console.error("[provision] 读模型目录失败，回退 env 模型：", errMsg(e));
+    // 读目录失败按“无模型”处理：宁可不显示，也不生成一个未验证可用的模型
+    console.error("[provision] 读模型目录失败（按无模型处理，不做 env 兜底）：", errMsg(e));
   }
-  const provider = env("TENANT_MODEL_PROVIDER", "szr");
-  const modelId = env("TENANT_MODEL_ID", "Qwen3.8");
-  const { providerEnvRef } = await import("./catalog");
-  return {
-    models: {
-      mode: "merge",
-      providers: {
-        [provider]: {
-          baseUrl: env("TENANT_MODEL_BASE_URL", ""),
-          // 同目录链路：配置只留 env 引用，密钥由 createContainer 经 docker run -e 注入
-          apiKey: providerEnvRef(provider),
-          api: "openai-completions",
-          timeoutSeconds: 300,
-          models: [
-            {
-              id: modelId,
-              name: modelId,
-              input: ["text"],
-              contextWindow: 131072,
-              maxTokens: 32768,
-              reasoning: true,
-            },
-          ],
-        },
-      },
-    },
-    primaryModel: `${provider}/${modelId}`,
-  };
+  return { models: { mode: "merge", providers: {} }, primaryModel: null };
+}
+
+/**
+ * 把「目录托管」的模型段写入租户配置（原地修改）：
+ * - models 段与默认主模型始终以目录为准（目录为空 = 空 providers + 无主模型）；
+ * - agent 级主模型/别名表/modelPolicy 一并清掉，否则旧兜底模型会从残留引用里
+ *   被 control-ui 展示，或在聊天时覆盖目录里的默认模型。
+ */
+function applyModelSection(
+  cfg: Record<string, any>,
+  modelCfg: { models: Record<string, unknown>; primaryModel: string | null },
+): void {
+  cfg.models = modelCfg.models;
+  const agents = (cfg.agents && typeof cfg.agents === "object" ? cfg.agents : {}) as Record<string, any>;
+  const defaults = (agents.defaults && typeof agents.defaults === "object" ? agents.defaults : {}) as Record<string, any>;
+  if (modelCfg.primaryModel) defaults.model = { primary: modelCfg.primaryModel };
+  else delete defaults.model;
+  delete defaults.modelPolicy;
+  delete defaults.models;
+  const entries = (agents.entries && typeof agents.entries === "object" ? agents.entries : {}) as Record<string, any>;
+  for (const v of Object.values(entries)) {
+    if (!v || typeof v !== "object") continue;
+    delete (v as Record<string, unknown>).model;
+    delete (v as Record<string, unknown>).models;
+    delete (v as Record<string, unknown>).modelPolicy;
+  }
+  agents.defaults = defaults;
+  cfg.agents = agents;
 }
 
 function buildOpenclawJson(
   token: string,
   trustedProxyIp: string,
   models: Record<string, unknown>,
-  primaryModel: string,
+  primaryModel: string | null,
 ): string {
   const publicHost = env("TENANT_PUBLIC_HOST", "127.0.0.1");
   const entryPort = envInt("TENANT_ENTRY_PORT", 8890);
@@ -345,7 +349,9 @@ function buildOpenclawJson(
       agents: {
         defaults: {
           workspace: "/home/node/.openclaw/workspace",
-          model: { primary: primaryModel },
+          // 无默认模型时不写 model 段：写成内置默认（openai/gpt-6-astra）
+          // 会让 control-ui 显示一个未配置的模型（models list 实测会列出它）
+          ...(primaryModel ? { model: { primary: primaryModel } } : {}),
         },
         entries: { main: {} },
       },
@@ -404,6 +410,8 @@ async function createContainer(tenant: TenantRecord): Promise<void> {
       cfg.gateway.trustedProxies = fresh.gateway.trustedProxies;
       cfg.gateway.auth = { ...(cfg.gateway.auth ?? {}), ...fresh.gateway.auth };
       cfg.gateway.controlUi = fresh.gateway.controlUi;
+      // 模型段属平台托管（目录是唯一来源）：旧版兜底的 szr/Qwen3.8 不能随重建保留
+      applyModelSection(cfg, modelCfg);
     }
   } catch {
     // 全新租户或旧配置损坏 → 用完整新建配置
@@ -450,6 +458,59 @@ async function createContainer(tenant: TenantRecord): Promise<void> {
   await recoverGatewayLock(name);
 
   await waitForGateway(containerIp, 18789, 180_000);
+}
+
+/**
+ * 目录为空时清理租户配置里的遗留模型（2026-12-02）：
+ * 旧版本在目录为空时会把 .env 的 TENANT_MODEL_*（szr/Qwen3.8）兜底写进 openclaw.json，
+ * control-ui 因此列出一个实际不可用的模型。目录为空 = 未配置模型：这里清空 models 段
+ * 并重启容器（仅在检测到遗留时执行，之后配置已干净不再重启）。
+ * 目录非空时不动配置 —— 模型变更统一走「下发到全部租户」。
+ */
+async function pruneLegacyModelsIfCatalogEmpty(tenant: TenantRecord): Promise<void> {
+  const stateDir = await resolveStateDir(tenant.id, env("TENANT_STATE_ROOT", defaultStateRoot()));
+  const cfgPath = path.join(stateDir, "openclaw.json");
+  let cfg: Record<string, any>;
+  try {
+    cfg = JSON.parse(await fs.readFile(cfgPath, "utf8")) as Record<string, any>;
+  } catch {
+    return; // 无配置：容器自行生成，不需要清理
+  }
+  const agents = (cfg.agents && typeof cfg.agents === "object" ? cfg.agents : {}) as Record<string, any>;
+  const defaults = (agents.defaults && typeof agents.defaults === "object" ? agents.defaults : {}) as Record<string, any>;
+  const hasModelRef = (v: unknown) => !!v && typeof v === "object" && Object.keys(v as Record<string, unknown>).length > 0;
+  const providers = (cfg.models as Record<string, any> | undefined)?.providers;
+  const legacy =
+    (providers && Object.keys(providers).length > 0) ||
+    hasModelRef(defaults.model) ||
+    hasModelRef(defaults.models) ||
+    Object.values(agents.entries ?? {}).some((e) => hasModelRef((e as any)?.model) || hasModelRef((e as any)?.models));
+  if (!legacy) return;
+
+  let catalogEmpty = false;
+  try {
+    const { buildProvidersFromCatalog } = await import("./catalog");
+    catalogEmpty = (await buildProvidersFromCatalog()) === null;
+  } catch {
+    return; // 读库失败：不动配置
+  }
+  if (!catalogEmpty) return;
+
+  applyModelSection(cfg, { models: { mode: "merge", providers: {} }, primaryModel: null });
+  try {
+    await fs.copyFile(cfgPath, `${cfgPath}.pre-prune-${Date.now()}`);
+  } catch {
+    // 备份失败不阻塞
+  }
+  try {
+    await fs.writeFile(cfgPath, JSON.stringify(cfg, null, 2), "utf8");
+    await run("chown", ["1000:1000", cfgPath], 15_000).catch(() => undefined);
+    console.log(`[provision] ${tenant.id}: 模型目录为空，已清理配置中的遗留模型段并重启容器`);
+    await run("docker", ["restart", resolveContainerName(tenant)], 60_000);
+  } catch (e) {
+    // 清理失败不能阻断开通/登录（最坏情况是 UI 仍显示旧模型，不影响可用性）
+    console.error(`[provision] ${tenant.id}: 清理遗留模型段失败：`, errMsg(e));
+  }
 }
 
 // ---------- nginx 同步 ----------
@@ -943,6 +1004,7 @@ export async function ensureTenantFor(username: string): Promise<ProvisionState>
         const nginxContainer = env("NGINX_CONTAINER", "agentportal-nginx");
         await ensureNginxAttached(existing, nginxContainer);
       }
+      await pruneLegacyModelsIfCatalogEmpty(existing);
       await waitForGateway(resolveContainerIp(existing), 18789, 90_000);
       await ensureOwnerDisplayName(username);
       // 休眠租户记过的 pending 在此补装（含新建租户首次开通后的对齐）

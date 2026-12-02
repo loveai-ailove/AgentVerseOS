@@ -30,7 +30,7 @@ AI-Admin-System/                 # 部署根 = 管理端应用目录，全部资
 | 容量（按 15-25% 并发活跃估算） | 50 人：32G 内存 / 500G 磁盘；200 人：128G / 2T；500 人：256G 或双节点。POC 验证：8G/100G 起步 |
 | 网络 | 部署机可拉取 `ghcr.io`（离线环境预先 `docker pull` 租户镜像 + mysql + nginx 镜像） |
 | 端口 | `3001`（管理端）、`8890`（统一入口）、MySQL 宿主端口（默认 3306，可改 `DATABASE_PORT`） |
-| 模型 | 内部 OpenAI 兼容模型 API（新建租户自动注入，见 `.env` 的 `TENANT_MODEL_*`） |
+| 模型 | 在管理后台「模型配置」维护平台目录（oc_model），添加后「下发到全部租户」；目录为空时租户不显示任何模型 |
 
 ## 3. 快速开始
 
@@ -67,7 +67,7 @@ command -v node && node -v     # 应为 /usr/local/bin/node
 cd /opt/agentportal/<应用目录>
 bash deploy/install.sh
 
-# 3. 编辑 .env（数据库密码、TENANT_MODEL_*、TENANT_PUBLIC_HOST、ALLOW_SELF_REGISTER）
+# 3. 编辑 .env（数据库密码、TENANT_PUBLIC_HOST、ALLOW_SELF_REGISTER）
 vi .env
 #    改数据库密码需三处一致：MYSQL_ROOT_PASSWORD / DATABASE_PASSWORD / DATABASE_URL，
 #    然后 docker compose down mysql && docker compose up -d mysql && npx prisma migrate deploy
@@ -116,7 +116,7 @@ systemctl restart agentportal-admin
 | 租户 | `TENANT_PORT_MIN/MAX` | 端口区间，idx=端口-18789 对应 10.44.<idx>.0/24 网段 |
 | 租户 | `TENANT_PUBLIC_HOST` | 用户浏览器可达的部署机地址 |
 | 租户 | `TENANT_ENTRY_PORT` | 统一入口端口（默认 8890） |
-| 模型 | `TENANT_MODEL_*` | 新建租户自动写入 openclaw.json 的默认模型 |
+| 模型 | `TENANT_MODEL_*` | 已废弃（不再自动兜底，仅 `scripts/seed-running-model.mjs` 显式导入目录时使用；模型在「模型配置」页维护） |
 | nginx | `NGINX_CONTAINER` / `NGINX_CONF_PATH` | 入口容器名 / 配置文件路径 |
 | 账号 | `ALLOW_SELF_REGISTER` | 门户自注册开关 |
 

@@ -426,7 +426,7 @@ export function TenantModelManager() {
             {filtered.length === 0 && (
               <tr>
                 <td colSpan={7} className="px-4 py-10 text-center text-gray-400">
-                  暂无模型（租户供给时使用 env 兜底配置）
+                  暂无模型（目录为空时租户不显示任何模型；添加后需「下发到全部租户」方可使用）
                 </td>
               </tr>
             )}

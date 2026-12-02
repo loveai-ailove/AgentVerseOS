@@ -286,13 +286,16 @@ export async function buildProvidersFromCatalog(): Promise<{
   return { mode: "merge", providers };
 }
 
-/** 默认主模型：is_default 标记优先，无标记回退第一个启用模型（仅目录非空时调用） */
-export async function defaultPrimaryModelFromCatalog(): Promise<string> {
+/**
+ * 默认主模型：is_default 标记优先，无标记取第一个启用模型。
+ * 目录为空返回 null —— 不读 .env 兜底（2026-12-02：目录是模型唯一来源，
+ * 兜底模型会让 control-ui 显示一个实际不可用的模型，误导用户）。
+ */
+export async function defaultPrimaryModelFromCatalog(): Promise<string | null> {
   const first =
     (await prisma.ocModel.findFirst({ where: { enabled: true, isDefault: true, type: "LLM" } })) ||
     (await prisma.ocModel.findFirst({ where: { enabled: true, type: "LLM" }, orderBy: { createdAt: "asc" } }));
-  // 兜底不应发生（调用方先判空），满足类型即可
-  return first ? first.id : `${env("TENANT_MODEL_PROVIDER", "szr")}/${env("TENANT_MODEL_ID", "Qwen3.8")}`;
+  return first ? first.id : null;
 }
 
 /** 测试模型连通性：向 {baseUrl}/chat/completions（或 /responses）发最小请求，不写库 */
@@ -349,7 +352,7 @@ export function providerEnvRef(providerId: string): string {
 
 /**
  * 启用模型涉及的 provider → 容器需注入的环境变量 [名称, 值]（同 provider 取目录首条）。
- * 目录为空时回退 env 单模型（与 provision.ts buildTenantModelConfig 的回退一致）。
+ * 目录为空返回空列表 —— 不回退 .env 单模型（2026-12-02：目录是模型唯一来源）。
  * 注意：值即明文密钥，只能用于 docker run -e，绝不能写配置/日志。
  */
 export async function providerEnvList(): Promise<Array<[string, string]>> {
@@ -360,10 +363,6 @@ export async function providerEnvList(): Promise<Array<[string, string]>> {
   });
   const map = new Map<string, string>();
   for (const r of rows) if (!map.has(r.providerId)) map.set(r.providerId, r.apiKey);
-  if (!map.size) {
-    const apiKey = env("TENANT_MODEL_API_KEY", "");
-    if (apiKey) map.set(env("TENANT_MODEL_PROVIDER", "szr"), apiKey);
-  }
   const list: Array<[string, string]> = [];
   const seen = new Map<string, string>();
   for (const [providerId, apiKey] of map) {
@@ -480,13 +479,23 @@ export async function applyModelsToTenant(tenantId: string, restart = true): Pro
   const cur = JSON.parse(raw) as Record<string, unknown>;
   if (!cur.gateway) throw new Error("租户配置缺少 gateway 段，拒绝写入");
   cur.models = providers;
-  // 同步默认主模型到 agents.defaults.model.primary（2026-11-25 修复：
-  // 此前只重写 models 段，改默认模型下发后容器仍用旧主模型）
+  // 模型段由平台目录托管（2026-12-02）：默认主模型、agent 级覆盖、fallbacks、
+  // 别名表与 modelPolicy 一律以目录为准重写。否则添加新模型后，旧的兜底模型
+  // （szr/Qwen3.8）可能仍从 entries/main 的旧主模型或残留引用里被调用/展示。
   const primary = await defaultPrimaryModelFromCatalog();
-  const agents = (cur.agents && typeof cur.agents === "object" ? cur.agents : {}) as Record<string, unknown>;
-  const defaults = (agents.defaults && typeof agents.defaults === "object" ? agents.defaults : {}) as Record<string, unknown>;
-  const model = (defaults.model && typeof defaults.model === "object" ? defaults.model : {}) as Record<string, unknown>;
-  defaults.model = { ...model, primary };
+  const agents = (cur.agents && typeof cur.agents === "object" ? cur.agents : {}) as Record<string, any>;
+  const defaults = (agents.defaults && typeof agents.defaults === "object" ? agents.defaults : {}) as Record<string, any>;
+  if (primary) defaults.model = { primary };
+  else delete defaults.model;
+  delete defaults.modelPolicy;
+  delete defaults.models;
+  const entries = (agents.entries && typeof agents.entries === "object" ? agents.entries : {}) as Record<string, any>;
+  for (const v of Object.values(entries)) {
+    if (!v || typeof v !== "object") continue;
+    delete (v as Record<string, unknown>).model;
+    delete (v as Record<string, unknown>).models;
+    delete (v as Record<string, unknown>).modelPolicy;
+  }
   agents.defaults = defaults;
   cur.agents = agents;
   try {
