@@ -304,17 +304,18 @@ if [ "$IS_ROOT" = "1" ]; then
   render "$DEPLOY_DIR/agentportal-admin.service.tpl" > /etc/systemd/system/agentportal-admin.service
   systemctl daemon-reload
   systemctl enable --now tenant-net-rules
+  # 重启前先停掉可能仍在运行的旧服务：旧进程通常正占着 $ADMIN_PORT，会被下面的端口
+  # 预检误判成「被其他程序占用」而跳过重启，导致新渲染的 unit（User=$RUN_USER）不生效。
+  if systemctl is-active --quiet agentportal-admin; then
+    systemctl stop agentportal-admin
+    sleep 1
+  fi
   if has_ss && port_busy "$ADMIN_PORT"; then
-    warn "端口 $ADMIN_PORT 已被占用，跳过启用 agentportal-admin（停掉占用进程后 systemctl start agentportal-admin）"
+    warn "端口 $ADMIN_PORT 已被其他进程占用，跳过启用 agentportal-admin（释放该端口后执行 systemctl start agentportal-admin）"
   else
     systemctl enable agentportal-admin >/dev/null 2>&1 || true
-    if systemctl is-active --quiet agentportal-admin; then
-      systemctl restart agentportal-admin
-      log "已重启 agentportal-admin（加载本次构建）"
-    else
-      systemctl start agentportal-admin
-      log "已启动 agentportal-admin（约 5-10s 后可用）"
-    fi
+    systemctl start agentportal-admin
+    log "已启动 agentportal-admin（约 5-10s 后可用）"
   fi
   log "systemd 服务已安装并启用"
 else
