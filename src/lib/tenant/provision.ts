@@ -513,6 +513,28 @@ async function pruneLegacyModelsIfCatalogEmpty(tenant: TenantRecord): Promise<vo
   }
 }
 
+/**
+ * 服务启动时的一次性迁移（2026-12-02）：模型目录为空时清理所有租户配置里的
+ * 遗留兜底模型段。挂在 instrumentation 里执行，不依赖用户登录触发；
+ * 目录非空则直接返回（模型变更统一走「下发到全部租户」）。
+ */
+export async function pruneLegacyModelsOnBoot(): Promise<void> {
+  try {
+    const { buildProvidersFromCatalog } = await import("./catalog");
+    if ((await buildProvidersFromCatalog()) !== null) return;
+    const tenants = await prisma.tenant.findMany({ where: { status: "ACTIVE" } });
+    for (const t of tenants) {
+      try {
+        await pruneLegacyModelsIfCatalogEmpty(t);
+      } catch (e) {
+        console.warn(`[provision] ${t.id}: 启动清理遗留模型失败：`, errMsg(e));
+      }
+    }
+  } catch (e) {
+    console.warn("[provision] 启动清理遗留模型跳过：", errMsg(e));
+  }
+}
+
 // ---------- nginx 同步 ----------
 
 function nginxTenantBlock(t: TenantRecord): string {
