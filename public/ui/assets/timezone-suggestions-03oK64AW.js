@@ -1,0 +1,1 @@
+import{n as e}from"./rolldown-runtime-CNOWq4Kh.js";import{gl as t,ml as n,xl as r}from"./control-ui-connection-D1SxR_oo.js";function i(e,n=Intl.DateTimeFormat().resolvedOptions().timeZone,i=Intl.supportedValuesOf(`timeZone`)){return r([n,`UTC`,...e,...t(i)])}function a(){return(a=e((()=>{n()})))()}export{i as n,a as t};

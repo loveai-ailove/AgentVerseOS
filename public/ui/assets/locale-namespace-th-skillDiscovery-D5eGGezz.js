@@ -1,0 +1,1 @@
+import{n as e,r as t}from"./rolldown-runtime-CNOWq4Kh.js";var n=t({default:()=>r}),r;function i(){return(i=e((()=>{r={skillDiscovery:{search:`ค้นหาทักษะ`,settings:`การตั้งค่าทักษะ`,libraryStatus:`ทักษะจากคลัง การเลือกในเซสชันจะกำหนดเวลาที่ใช้ทักษะนี้`}}})))()}export{n,i as t};

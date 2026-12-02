@@ -1,0 +1,1 @@
+import{n as e,r as t}from"./rolldown-runtime-CNOWq4Kh.js";var n=t({default:()=>r}),r;function i(){return(i=e((()=>{r={capacityMeter:{workerSlots:`{used} از {total} جایگاه مشغول است`,unavailable:`میزان استفاده از جایگاه‌ها در دسترس نیست`,execHost:`Codex exec`}}})))()}export{i as n,n as t};

@@ -29,7 +29,9 @@ next-env.d.ts
 
 # prisma generated
 /src/generated/prisma
-public/ui/
+
+# 注意：public/ui/ 必须随仓库分发（OpenClaw control-ui 静态产物 + 本地二开 portal-features.js）。
+# 曾因忽略此目录，导致目标机 git pull 后缺 public/ui/index.html → 访问 /ui 报 Next 404。故不在此忽略。
 
 # agentportal 运行时生成物（nginx conf 由 provisioner 自动重写；tenants/ 为租户 state 卷）
 /nginx/

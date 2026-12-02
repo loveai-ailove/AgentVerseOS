@@ -1,0 +1,1 @@
+import{n as e,r as t}from"./rolldown-runtime-CNOWq4Kh.js";var n=t({default:()=>r}),r;function i(){return(i=e((()=>{r={skillGroups:{workspace:`Çalışma Alanı Skills`,learned:`Öğrenilmiş Skills`,builtIn:`Yerleşik Skills`,installed:`Yüklü Skills`,extra:`Ek Skills`,other:`Diğer Skills`}}})))()}export{n,i as t};

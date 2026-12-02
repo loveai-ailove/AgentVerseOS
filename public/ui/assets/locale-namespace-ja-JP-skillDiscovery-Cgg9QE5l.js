@@ -1,0 +1,1 @@
+import{n as e,r as t}from"./rolldown-runtime-CNOWq4Kh.js";var n=t({default:()=>r}),r;function i(){return(i=e((()=>{r={skillDiscovery:{search:`スキルを検索`,settings:`スキル設定`,libraryStatus:`ライブラリのスキルです。使用するタイミングはセッションでの選択によって決まります。`}}})))()}export{n,i as t};

@@ -1,0 +1,1 @@
+import{n as e,r as t}from"./rolldown-runtime-CNOWq4Kh.js";var n=t({default:()=>r}),r;function i(){return(i=e((()=>{r={templatesTrustWarning:{title:`ClawHub सुरक्षा समीक्षा`,reviewRequired:`सुरक्षा समीक्षा आवश्यक है`,details:`सुरक्षा रिपोर्ट देखें`}}})))()}export{n,i as t};

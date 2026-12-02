@@ -1,0 +1,1 @@
+import{n as e,r as t}from"./rolldown-runtime-CNOWq4Kh.js";var n=t({default:()=>r}),r;function i(){return(i=e((()=>{r={outputs:{viewAll:`ดูทั้งหมด`,files:`ไฟล์`,loading:`กำลังโหลดผลลัพธ์…`,updating:`กำลังอัปเดตผลลัพธ์…`,loadingDashboard:`กำลังโหลดแดชบอร์ด…`,emptyTitle:`ยังไม่มีผลลัพธ์`,emptyDescription:`ไฟล์และแดชบอร์ดจากเซสชันจะปรากฏที่นี่`}}})))()}export{n,i as t};

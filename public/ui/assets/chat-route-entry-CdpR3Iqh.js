@@ -1,0 +1,1 @@
+import{n as e,r as t}from"./rolldown-runtime-CNOWq4Kh.js";import{a as n,i as r,r as i}from"./control-ui-boot-chat-BxkxwLTm.js";import"./control-ui-boot-chat-styles-PhdX6Gky.js";var a=t({renderOwnerKey:()=>o,renderSolid:()=>i,retainOnNavigate:()=>!0}),o;function s(){return(s=e((()=>{r(),o=n})))()}export{a as n,s as t};

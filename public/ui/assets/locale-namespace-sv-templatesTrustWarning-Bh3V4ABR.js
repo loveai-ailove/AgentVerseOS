@@ -1,0 +1,1 @@
+import{n as e,r as t}from"./rolldown-runtime-CNOWq4Kh.js";var n=t({default:()=>r}),r;function i(){return(i=e((()=>{r={templatesTrustWarning:{title:`ClawHubs säkerhetsgranskning`,reviewRequired:`Säkerhetsgranskning krävs`,details:`Visa säkerhetsrapport`}}})))()}export{n,i as t};

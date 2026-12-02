@@ -1,0 +1,1 @@
+import{n as e,r as t}from"./rolldown-runtime-CNOWq4Kh.js";var n=t({default:()=>r}),r;function i(){return(i=e((()=>{r={capacityMeter:{workerSlots:`{total}개 슬롯 중 {used}개 사용 중`,unavailable:`슬롯 사용률을 확인할 수 없음`,execHost:`Codex exec`}}})))()}export{i as n,n as t};

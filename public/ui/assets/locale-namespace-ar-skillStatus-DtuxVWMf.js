@@ -1,0 +1,1 @@
+import{n as e,r as t}from"./rolldown-runtime-CNOWq4Kh.js";var n=t({default:()=>r}),r;function i(){return(i=e((()=>{r={skillStatus:{bundled:`مضمّن`,eligible:`مؤهل`,blocked:`محظور`,disabled:`معطّل`,blockedAllowlist:`محظور بموجب قائمة السماح`,blockedAgentFilter:`محظور بواسطة عامل تصفية الوكلاء`}}})))()}export{n,i as t};

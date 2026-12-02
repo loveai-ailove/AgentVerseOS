@@ -1,0 +1,1 @@
+import{n as e,r as t}from"./rolldown-runtime-CNOWq4Kh.js";var n=t({default:()=>r}),r;function i(){return(i=e((()=>{r={assistantPanel:{context:`作業中: {context}`,removeContext:`作業コンテキストを削除`,includeContext:`作業コンテキストを含める`,selection:`選択したテキスト`,attachSelection:`選択したテキストを添付`,removeSelection:`選択したテキストを削除`}}})))()}export{i as n,n as t};

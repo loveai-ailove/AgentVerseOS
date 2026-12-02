@@ -1,0 +1,1 @@
+import{n as e,r as t}from"./rolldown-runtime-CNOWq4Kh.js";var n=t({default:()=>r}),r;function i(){return(i=e((()=>{r={skillGroups:{workspace:`Skills فضای کاری`,learned:`Skills آموخته‌شده`,builtIn:`Skills داخلی`,installed:`Skills نصب‌شده`,extra:`Skills اضافی`,other:`سایر Skills`}}})))()}export{n,i as t};

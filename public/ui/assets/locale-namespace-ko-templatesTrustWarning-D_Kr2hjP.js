@@ -1,0 +1,1 @@
+import{n as e,r as t}from"./rolldown-runtime-CNOWq4Kh.js";var n=t({default:()=>r}),r;function i(){return(i=e((()=>{r={templatesTrustWarning:{title:`ClawHub 보안 검토`,reviewRequired:`보안 검토 필요`,details:`보안 보고서 보기`}}})))()}export{n,i as t};

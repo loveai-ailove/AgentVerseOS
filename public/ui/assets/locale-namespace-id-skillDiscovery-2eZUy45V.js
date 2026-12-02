@@ -1,0 +1,1 @@
+import{n as e,r as t}from"./rolldown-runtime-CNOWq4Kh.js";var n=t({default:()=>r}),r;function i(){return(i=e((()=>{r={skillDiscovery:{search:`Cari keterampilan`,settings:`Pengaturan keterampilan`,libraryStatus:`Keterampilan pustaka. Pilihan sesi menentukan kapan keterampilan ini digunakan.`}}})))()}export{n,i as t};

@@ -1,0 +1,1 @@
+import{n as e,r as t}from"./rolldown-runtime-CNOWq4Kh.js";var n=t({default:()=>r}),r;function i(){return(i=e((()=>{r={assistantPanel:{context:`目前處理: {context}`,removeContext:`移除工作脈絡`,includeContext:`包含工作脈絡`,selection:`已選取的文字`,attachSelection:`附加已選取的文字`,removeSelection:`移除已選取的文字`}}})))()}export{i as n,n as t};

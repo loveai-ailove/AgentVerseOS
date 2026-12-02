@@ -1,0 +1,1 @@
+import{n as e,r as t}from"./rolldown-runtime-CNOWq4Kh.js";var n=t({default:()=>r}),r;function i(){return(i=e((()=>{r={capacityMeter:{workerSlots:`{total} スロット中 {used} スロットが使用中`,unavailable:`スロット使用率を取得できません`,execHost:`Codex exec`}}})))()}export{i as n,n as t};

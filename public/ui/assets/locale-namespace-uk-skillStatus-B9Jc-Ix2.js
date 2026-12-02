@@ -1,0 +1,1 @@
+import{n as e,r as t}from"./rolldown-runtime-CNOWq4Kh.js";var n=t({default:()=>r}),r;function i(){return(i=e((()=>{r={skillStatus:{bundled:`у комплекті`,eligible:`доступно`,blocked:`заблоковано`,disabled:`вимкнено`,blockedAllowlist:`заблоковано списком дозволених`,blockedAgentFilter:`заблоковано фільтром агента`}}})))()}export{n,i as t};

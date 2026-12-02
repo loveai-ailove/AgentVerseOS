@@ -1,0 +1,1 @@
+import{n as e,r as t}from"./rolldown-runtime-CNOWq4Kh.js";var n=t({default:()=>r}),r;function i(){return(i=e((()=>{r={outputs:{viewAll:`すべて表示`,files:`ファイル`,loading:`出力を読み込み中…`,updating:`出力を更新中…`,loadingDashboard:`ダッシュボードを読み込み中…`,emptyTitle:`まだ出力がありません`,emptyDescription:`セッションのファイルやダッシュボードがここに表示されます。`}}})))()}export{n,i as t};

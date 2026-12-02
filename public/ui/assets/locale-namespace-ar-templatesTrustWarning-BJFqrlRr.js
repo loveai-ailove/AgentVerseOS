@@ -1,0 +1,1 @@
+import{n as e,r as t}from"./rolldown-runtime-CNOWq4Kh.js";var n=t({default:()=>r}),r;function i(){return(i=e((()=>{r={templatesTrustWarning:{title:`مراجعة أمان ClawHub`,reviewRequired:`مراجعة الأمان مطلوبة`,details:`عرض تقرير الأمان`}}})))()}export{n,i as t};

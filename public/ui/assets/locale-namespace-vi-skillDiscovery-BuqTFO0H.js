@@ -1,0 +1,1 @@
+import{n as e,r as t}from"./rolldown-runtime-CNOWq4Kh.js";var n=t({default:()=>r}),r;function i(){return(i=e((()=>{r={skillDiscovery:{search:`Tìm kiếm kỹ năng`,settings:`Cài đặt kỹ năng`,libraryStatus:`Kỹ năng trong thư viện. Các lựa chọn trong phiên quyết định thời điểm sử dụng kỹ năng này.`}}})))()}export{n,i as t};

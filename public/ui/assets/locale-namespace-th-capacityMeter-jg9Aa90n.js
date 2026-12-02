@@ -1,0 +1,1 @@
+import{n as e,r as t}from"./rolldown-runtime-CNOWq4Kh.js";var n=t({default:()=>r}),r;function i(){return(i=e((()=>{r={capacityMeter:{workerSlots:`กำลังใช้งาน {used} จาก {total} สล็อต`,unavailable:`ไม่มีข้อมูลการใช้งานสล็อต`,execHost:`Codex exec`}}})))()}export{i as n,n as t};

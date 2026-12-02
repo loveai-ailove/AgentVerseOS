@@ -1,0 +1,1 @@
+import{n as e,r as t}from"./rolldown-runtime-CNOWq4Kh.js";var n=t({default:()=>r}),r;function i(){return(i=e((()=>{r={skillDiscovery:{search:`Sök efter Skills`,settings:`Inställningar för färdigheter`,libraryStatus:`Färdighet från biblioteket. Sessionsval styr när den används.`}}})))()}export{n,i as t};

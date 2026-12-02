@@ -1,0 +1,1 @@
+import{n as e}from"./rolldown-runtime-CNOWq4Kh.js";function t(e,t=`top`){return{tabindex:-1,"aria-hidden":`true`,style:{position:`fixed`,left:`${e.x}px`,[t]:`${e.y}px`,width:`1px`,height:`1px`,opacity:0,"pointer-events":`none`}}}function n(){return(n=e((()=>{})))()}export{t as n,n as t};

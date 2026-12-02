@@ -1,0 +1,1 @@
+import{n as e,r as t}from"./rolldown-runtime-CNOWq4Kh.js";var n=t({default:()=>r}),r;function i(){return(i=e((()=>{r={skillDiscovery:{search:`البحث في المهارات`,settings:`إعدادات المهارة`,libraryStatus:`مهارة من المكتبة. تحدد اختيارات الجلسة متى تُستخدم.`}}})))()}export{n,i as t};

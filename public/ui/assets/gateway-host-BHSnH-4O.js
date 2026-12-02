@@ -1,0 +1,1 @@
+import{n as e}from"./rolldown-runtime-CNOWq4Kh.js";import{wa as t,xa as n}from"./control-ui-connection-D1SxR_oo.js";function r(e){let n=e?.trim()??``;return n?URL.parse(n)?.host||n:t(`common.unknown`)}function i(){return(i=e((()=>{n()})))()}export{i as n,r as t};

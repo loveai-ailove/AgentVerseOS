@@ -1,0 +1,1 @@
+import{n as e,r as t}from"./rolldown-runtime-CNOWq4Kh.js";var n=t({default:()=>r}),r;function i(){return(i=e((()=>{r={skillDiscovery:{search:`Skills zoeken`,settings:`Instellingen voor vaardigheid`,libraryStatus:`Vaardigheid uit de bibliotheek. Sessieselecties bepalen wanneer deze wordt gebruikt.`}}})))()}export{n,i as t};

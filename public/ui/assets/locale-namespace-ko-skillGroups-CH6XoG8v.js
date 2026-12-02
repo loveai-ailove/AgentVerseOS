@@ -1,0 +1,1 @@
+import{n as e,r as t}from"./rolldown-runtime-CNOWq4Kh.js";var n=t({default:()=>r}),r;function i(){return(i=e((()=>{r={skillGroups:{workspace:`워크스페이스 Skills`,learned:`학습한 Skills`,builtIn:`내장 Skills`,installed:`설치된 Skills`,extra:`추가 Skills`,other:`기타 Skills`}}})))()}export{n,i as t};

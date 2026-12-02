@@ -1,0 +1,1 @@
+import{n as e,r as t}from"./rolldown-runtime-CNOWq4Kh.js";var n=t({default:()=>r}),r;function i(){return(i=e((()=>{r={skillGroups:{workspace:`Skills de l’espace de travail`,learned:`Skills acquises`,builtIn:`Skills intégrés`,installed:`Skills installés`,extra:`Skills supplémentaires`,other:`Autres Skills`}}})))()}export{n,i as t};

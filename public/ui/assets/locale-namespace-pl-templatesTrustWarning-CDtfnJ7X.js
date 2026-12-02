@@ -1,0 +1,1 @@
+import{n as e,r as t}from"./rolldown-runtime-CNOWq4Kh.js";var n=t({default:()=>r}),r;function i(){return(i=e((()=>{r={templatesTrustWarning:{title:`Weryfikacja bezpieczeństwa ClawHub`,reviewRequired:`Wymagana weryfikacja bezpieczeństwa`,details:`Wyświetl raport bezpieczeństwa`}}})))()}export{n,i as t};

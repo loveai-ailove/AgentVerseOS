@@ -1,0 +1,1 @@
+import{n as e,r as t}from"./rolldown-runtime-CNOWq4Kh.js";var n=t({default:()=>r}),r;function i(){return(i=e((()=>{r={skillGroups:{workspace:`कार्यक्षेत्र के Skills`,learned:`सीखे गए Skills`,builtIn:`अंतर्निहित Skills`,installed:`इंस्टॉल किए गए Skills`,extra:`अतिरिक्त Skills`,other:`अन्य Skills`}}})))()}export{n,i as t};

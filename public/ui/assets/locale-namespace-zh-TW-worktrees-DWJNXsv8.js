@@ -1,0 +1,3 @@
+import{n as e,r as t}from"./rolldown-runtime-CNOWq4Kh.js";var n=t({default:()=>r}),r;function i(){return(i=e((()=>{r={worktrees:{adminRequired:`僅供瀏覽。 變更工作樹需要 operator.admin 存取權限。`,newWorktree:`新增工作樹`,ownerManual:`手動`,ownerSession:`工作階段`,ownerWorkboard:`工作看板`,title:`受管理的工作樹`,subtitle:`由 OpenClaw 擁有的獨立儲存庫簽出副本。`,cleanNow:`立即清理`,name:`名稱`,namePlaceholder:`自動`,baseBranch:`基底分支`,baseBranchPlaceholder:`遠端預設分支`,repo:`儲存庫`,empty:`沒有受管理的工作樹。`,restorable:`可還原`,restore:`還原`,confirmDelete:`要建立 {name} 的快照並刪除嗎？`,confirmForceDelete:`快照建立失敗: {error}
+
+要在沒有快照的情況下刪除嗎？`}}})))()}export{n,i as t};

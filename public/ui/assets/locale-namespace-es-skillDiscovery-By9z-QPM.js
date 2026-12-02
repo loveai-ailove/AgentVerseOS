@@ -1,0 +1,1 @@
+import{n as e,r as t}from"./rolldown-runtime-CNOWq4Kh.js";var n=t({default:()=>r}),r;function i(){return(i=e((()=>{r={skillDiscovery:{search:`Buscar habilidades`,settings:`Configuración de la habilidad`,libraryStatus:`Habilidad de la biblioteca. Las selecciones de la sesión controlan cuándo se utiliza.`}}})))()}export{n,i as t};

@@ -1,0 +1,1 @@
+import{n as e,r as t}from"./rolldown-runtime-CNOWq4Kh.js";var n=t({default:()=>r}),r;function i(){return(i=e((()=>{r={nativeLinkMenu:{label:`Дії з посиланням`,openInline:`Відкрити на панелі браузера`,openExternal:`Відкрити в браузері за замовчуванням`,copy:`Копіювати посилання`}}})))()}export{n,i as t};

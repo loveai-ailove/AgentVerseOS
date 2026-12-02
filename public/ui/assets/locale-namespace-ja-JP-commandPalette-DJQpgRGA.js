@@ -1,0 +1,1 @@
+import{n as e,r as t}from"./rolldown-runtime-CNOWq4Kh.js";var n=t({default:()=>r}),r;function i(){return(i=e((()=>{r={commandPalette:{newSessionSettings:`新しいセッションの設定`,rememberSettings:`{shortcut}の設定を記憶`,rememberSettingsNoShortcut:`これらの設定を保存`,rememberUnavailable:`設定を保存するには再接続してください。`,settingsSaveFailed:`設定を保存できませんでした。`}}})))()}export{i as n,n as t};

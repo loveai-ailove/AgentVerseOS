@@ -1,0 +1,3 @@
+import{n as e,r as t}from"./rolldown-runtime-CNOWq4Kh.js";var n=t({default:()=>r}),r;function i(){return(i=e((()=>{r={worktrees:{adminRequired:`仅可浏览。 更改工作树需要 operator.admin 权限。`,newWorktree:`新建工作树`,ownerManual:`手动`,ownerSession:`会话`,ownerWorkboard:`工作看板`,title:`托管工作树`,subtitle:`由 OpenClaw 管理的独立仓库检出副本。`,cleanNow:`立即清理`,name:`名称`,namePlaceholder:`自动`,baseBranch:`基础分支`,baseBranchPlaceholder:`远程默认分支`,repo:`仓库`,empty:`没有受管理的工作树。`,restorable:`可恢复`,restore:`恢复`,confirmDelete:`创建快照并删除 {name}?`,confirmForceDelete:`创建快照失败: {error}
+
+不创建快照直接删除？`}}})))()}export{n,i as t};

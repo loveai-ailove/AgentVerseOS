@@ -1,0 +1,1 @@
+import{n as e,r as t}from"./rolldown-runtime-CNOWq4Kh.js";var n=t({default:()=>r}),r;function i(){return(i=e((()=>{r={skillStatus:{bundled:`同梱`,eligible:`利用可能`,blocked:`ブロック中`,disabled:`無効`,blockedAllowlist:`許可リストによりブロック中`,blockedAgentFilter:`エージェントフィルターによりブロック中`}}})))()}export{n,i as t};

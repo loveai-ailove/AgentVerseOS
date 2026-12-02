@@ -1,0 +1,1 @@
+import{n as e}from"./rolldown-runtime-CNOWq4Kh.js";import{fj as t,hj as n}from"./control-ui-boot-shared-WFzIxL5b.js";import{a as r,f as i,i as a}from"./lobster-dex-CHrG_03H.js";function o(){return n({read:a,subscribe:i},{read:e=>e.read(),subscribe:(e,t)=>e.subscribe(t),equality:`revision`})}function s(){return(s=e((()=>{r(),t()})))()}export{o as n,s as t};

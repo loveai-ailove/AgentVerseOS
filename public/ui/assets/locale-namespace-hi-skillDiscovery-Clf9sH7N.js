@@ -1,0 +1,1 @@
+import{n as e,r as t}from"./rolldown-runtime-CNOWq4Kh.js";var n=t({default:()=>r}),r;function i(){return(i=e((()=>{r={skillDiscovery:{search:`स्किल खोजें`,settings:`कौशल की सेटिंग`,libraryStatus:`लाइब्रेरी का कौशल। सत्र के चयन तय करते हैं कि इसका उपयोग कब होगा।`}}})))()}export{n,i as t};

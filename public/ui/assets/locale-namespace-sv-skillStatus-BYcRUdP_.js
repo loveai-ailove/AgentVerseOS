@@ -1,0 +1,1 @@
+import{n as e,r as t}from"./rolldown-runtime-CNOWq4Kh.js";var n=t({default:()=>r}),r;function i(){return(i=e((()=>{r={skillStatus:{bundled:`medföljande`,eligible:`uppfyller kraven`,blocked:`blockerad`,disabled:`inaktiverad`,blockedAllowlist:`blockerad av tillåtelselistan`,blockedAgentFilter:`blockerad av agentfiltret`}}})))()}export{n,i as t};

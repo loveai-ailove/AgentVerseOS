@@ -1,0 +1,1 @@
+import{n as e,r as t}from"./rolldown-runtime-CNOWq4Kh.js";var n=t({default:()=>r}),r;function i(){return(i=e((()=>{r={agentsHome:{pinnedAgents:`已置顶的智能体`,noAssistantMessage:`暂无助手回复`,viewSessions:`会话`,deleteAgentConfirm:`删除 {agent}？`,deleteAgentDetails:`其工作区、智能体状态和会话记录将移至废纸篓。其渠道账号配置将保留。`,agentOptions:`{agent} 的选项`,working:`正在工作`}}})))()}export{i as n,n as t};

@@ -1,0 +1,1 @@
+import{n as e,r as t}from"./rolldown-runtime-CNOWq4Kh.js";var n=t({default:()=>r}),r;function i(){return(i=e((()=>{r={skillStatus:{bundled:`đi kèm`,eligible:`đủ điều kiện`,blocked:`bị chặn`,disabled:`đã tắt`,blockedAllowlist:`bị chặn bởi danh sách cho phép`,blockedAgentFilter:`bị chặn bởi bộ lọc tác nhân`}}})))()}export{n,i as t};

@@ -1,0 +1,1 @@
+import{n as e,r as t}from"./rolldown-runtime-CNOWq4Kh.js";var n=t({default:()=>r}),r;function i(){return(i=e((()=>{r={capacityMeter:{workerSlots:`{used} emplacements occupés sur {total}`,unavailable:`Utilisation des emplacements indisponible`,execHost:`Codex exec`}}})))()}export{i as n,n as t};

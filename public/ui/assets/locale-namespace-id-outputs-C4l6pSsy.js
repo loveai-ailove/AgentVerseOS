@@ -1,0 +1,1 @@
+import{n as e,r as t}from"./rolldown-runtime-CNOWq4Kh.js";var n=t({default:()=>r}),r;function i(){return(i=e((()=>{r={outputs:{viewAll:`Lihat semua`,files:`File`,loading:`Memuat keluaran…`,updating:`Memperbarui keluaran…`,loadingDashboard:`Memuat dasbor…`,emptyTitle:`Belum ada keluaran`,emptyDescription:`File dan dasbor dari sesi ini muncul di sini.`}}})))()}export{n,i as t};

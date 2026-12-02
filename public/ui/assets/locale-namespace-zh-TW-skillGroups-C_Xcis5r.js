@@ -1,0 +1,1 @@
+import{n as e,r as t}from"./rolldown-runtime-CNOWq4Kh.js";var n=t({default:()=>r}),r;function i(){return(i=e((()=>{r={skillGroups:{workspace:`工作區 Skills`,learned:`已學會的 Skills`,builtIn:`內建 Skills`,installed:`已安裝的 Skills`,extra:`額外的 Skills`,other:`其他 Skills`}}})))()}export{n,i as t};

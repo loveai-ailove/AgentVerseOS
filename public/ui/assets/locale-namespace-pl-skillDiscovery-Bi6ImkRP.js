@@ -1,0 +1,1 @@
+import{n as e,r as t}from"./rolldown-runtime-CNOWq4Kh.js";var n=t({default:()=>r}),r;function i(){return(i=e((()=>{r={skillDiscovery:{search:`Szukaj umiejętności`,settings:`Ustawienia umiejętności`,libraryStatus:`Umiejętność z biblioteki. Wybory dokonane w sesji określają, kiedy jest używana.`}}})))()}export{n,i as t};

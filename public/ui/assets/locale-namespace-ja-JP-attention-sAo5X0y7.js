@@ -1,0 +1,9 @@
+import{n as e,r as t}from"./rolldown-runtime-CNOWq4Kh.js";var n=t({default:()=>r}),r;function i(){return(i=e((()=>{r={attention:{cronErrorUnknown:`不明なエラー`,cronFailed:`{job}が失敗しました`,cronOverdue:`{job}が期限を過ぎています`,automationFailed:`失敗 · {time}`,automationOverdue:`期限超過 · {time}`,failed:`失敗`,overdue:`期限超過`,dismissItem:`{item}を非表示にする`,dismissShown:`表示中の項目を閉じる`,emptyTitle:`待機中の項目はありません`,emptyBody:`新しいリクエストやアラートがここに表示されます。`,issueCount:`受信トレイに{count}件の項目`,issueCountPlural:`受信トレイに{count}件の項目`,tabs:{label:`受信トレイのカテゴリ`,all:`すべて`,approvals:`承認`,mentions:`メンション`,automations:`自動化`,system:`システム`},mentions:{from:`{sender}があなたにメンションしました`,open:`開く`,dismiss:`非表示にする`,dismissing:`非表示にしています…`,emptyTitle:`メンションはまだありません`,emptyBody:`チャットで誰かがあなたにメンションすると、ここに表示されます。`,retention:`メンションは7日後に期限切れになります。`,notifications:`通知設定`,loading:`メンションを読み込み中…`,unavailable:`メンションを表示するには、サインインしてGatewayに接続してください。`,refresh:`メンションを更新`,error:`メンションを更新できませんでした。再読み込みするか、もう一度非表示にしてみてください。`},outbox:{conversation:`会話`,failed:`メッセージは送信されませんでした`,held:`メッセージの確認が必要です`,commandFailed:`コマンドが失敗しました`,review:`チャットで確認`,reviewShort:`要確認`,reviewHint:`再試行する前に、会話を開いて内容を確認してください。`,offline:`オフライン`,offlineHint:`オフラインです。再接続してから再試行してください。`},modelAuthExpired:`モデルの認証期限切れ: {providers}`,authExpired:`認証期限切れ`,modelAuthExpiredState:`認証期限切れ · {time}`,modelAuthExpiredWithScope:`{scope} · 認証期限切れ · {time}`,reconnect:`再接続`,pendingApproval:`{count} 件の承認待ち`,pendingApprovals:`{count} 件の承認待ち`,alerts:{updateQuestion:`利用可能なアップデート情報は次のとおりです:
+{facts}
+新機能と、アップデート前に注意すべき点があるかどうかを要約してください。`,cronFailedQuestion:`次の自動化が失敗しました:
+{facts}
+失敗した理由と修正方法を説明してください。`,cronOverdueFact:`{job}: {duration} 遅延`,cronOverdueQuestion:`次の自動化は実行予定時刻を過ぎています:
+{facts}
+実行されていない理由と修正方法を説明してください。`,modelAuthExpiredQuestion:`次のモデルプロバイダーの認証情報に対応が必要です:
+{facts}
+何の有効期限が切れたのかと、再認証の方法を説明してください。`}}}})))()}export{i as n,n as t};

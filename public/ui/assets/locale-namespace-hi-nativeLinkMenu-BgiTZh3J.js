@@ -1,0 +1,1 @@
+import{n as e,r as t}from"./rolldown-runtime-CNOWq4Kh.js";var n=t({default:()=>r}),r;function i(){return(i=e((()=>{r={nativeLinkMenu:{label:`लिंक कार्रवाइयाँ`,openInline:`ब्राउज़र पैनल में खोलें`,openExternal:`डिफ़ॉल्ट ब्राउज़र में खोलें`,copy:`लिंक कॉपी करें`}}})))()}export{n,i as t};

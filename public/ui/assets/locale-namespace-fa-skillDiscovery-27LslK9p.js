@@ -1,0 +1,1 @@
+import{n as e,r as t}from"./rolldown-runtime-CNOWq4Kh.js";var n=t({default:()=>r}),r;function i(){return(i=e((()=>{r={skillDiscovery:{search:`جستجوی مهارت‌ها`,settings:`تنظیمات مهارت`,libraryStatus:`مهارت کتابخانه. انتخاب‌های نشست تعیین می‌کنند چه زمانی از آن استفاده شود.`}}})))()}export{n,i as t};

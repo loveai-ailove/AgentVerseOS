@@ -1,0 +1,1 @@
+import{n as e,r as t}from"./rolldown-runtime-CNOWq4Kh.js";var n=t({default:()=>r}),r;function i(){return(i=e((()=>{r={assistantPanel:{context:`กำลังทำงานกับ: {context}`,removeContext:`นำบริบทการทำงานออก`,includeContext:`รวมบริบทการทำงาน`,selection:`ข้อความที่เลือก`,attachSelection:`แนบข้อความที่เลือก`,removeSelection:`นำข้อความที่เลือกออก`}}})))()}export{i as n,n as t};

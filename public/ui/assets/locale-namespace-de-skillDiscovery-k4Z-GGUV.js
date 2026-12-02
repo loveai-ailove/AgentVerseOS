@@ -1,0 +1,1 @@
+import{n as e,r as t}from"./rolldown-runtime-CNOWq4Kh.js";var n=t({default:()=>r}),r;function i(){return(i=e((()=>{r={skillDiscovery:{search:`Skills suchen`,settings:`Skill-Einstellungen`,libraryStatus:`Bibliotheks-Skill. Die Sitzungsauswahl bestimmt, wann er verwendet wird.`}}})))()}export{n,i as t};

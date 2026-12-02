@@ -1,0 +1,1 @@
+import{n as e}from"./rolldown-runtime-CNOWq4Kh.js";import{Aj as t,Sj as n}from"./control-ui-boot-shared-WFzIxL5b.js";function r(){window.dispatchEvent(new CustomEvent(n))}function i(){return(i=e((()=>{t()})))()}export{r as n,i as t};

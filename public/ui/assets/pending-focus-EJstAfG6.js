@@ -1,0 +1,1 @@
+import{n as e}from"./rolldown-runtime-CNOWq4Kh.js";import{P as t,U as n}from"./solid-runtime-iJy7wqu7.js";function r(e,n){let r=!1;t(e,(e,t)=>{r=n.requested(e,t)??r,r&&n.ready?.(e)!==!1&&(r=!1,n.focus(e))})}function i(){return(i=e((()=>{n()})))()}export{i as n,r as t};

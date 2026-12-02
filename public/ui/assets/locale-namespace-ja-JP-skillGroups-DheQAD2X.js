@@ -1,0 +1,1 @@
+import{n as e,r as t}from"./rolldown-runtime-CNOWq4Kh.js";var n=t({default:()=>r}),r;function i(){return(i=e((()=>{r={skillGroups:{workspace:`ワークスペースのSkills`,learned:`学習済み Skills`,builtIn:`組み込みのSkills`,installed:`インストール済みのSkills`,extra:`追加のSkills`,other:`その他のSkills`}}})))()}export{n,i as t};

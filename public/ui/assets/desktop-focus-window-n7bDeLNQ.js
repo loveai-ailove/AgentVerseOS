@@ -1,0 +1,1 @@
+import{n as e}from"./rolldown-runtime-CNOWq4Kh.js";import{Ns as t,ks as n}from"./control-ui-connection-D1SxR_oo.js";import{Nc as r,Pc as i}from"./control-ui-boot-shared-WFzIxL5b.js";function a(e,n,r=!1){i(t({kind:`desktop`,source:n,control:r},e))}function o(){return(o=e((()=>{n(),r()})))()}export{a as n,o as t};

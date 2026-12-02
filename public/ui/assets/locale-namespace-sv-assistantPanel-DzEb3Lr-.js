@@ -1,0 +1,1 @@
+import{n as e,r as t}from"./rolldown-runtime-CNOWq4Kh.js";var n=t({default:()=>r}),r;function i(){return(i=e((()=>{r={assistantPanel:{context:`Arbetar med: {context}`,removeContext:`Ta bort arbetskontext`,includeContext:`Inkludera arbetskontext`,selection:`Markerad text`,attachSelection:`Bifoga markerad text`,removeSelection:`Ta bort markerad text`}}})))()}export{i as n,n as t};

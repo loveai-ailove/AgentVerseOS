@@ -1,0 +1,1 @@
+import{n as e,r as t}from"./rolldown-runtime-CNOWq4Kh.js";var n=t({default:()=>r}),r;function i(){return(i=e((()=>{r={outputs:{viewAll:`查看全部`,files:`文件`,loading:`正在加载输出…`,updating:`正在更新输出…`,loadingDashboard:`正在加载仪表板…`,emptyTitle:`暂无输出`,emptyDescription:`会话中的文件和仪表板将显示在这里。`}}})))()}export{n,i as t};

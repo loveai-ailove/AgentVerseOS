@@ -1,0 +1,1 @@
+import{n as e,r as t}from"./rolldown-runtime-CNOWq4Kh.js";var n=t({default:()=>r}),r;function i(){return(i=e((()=>{r={commandPalette:{newSessionSettings:`새 세션 설정`,rememberSettings:`{shortcut} 설정 기억`,rememberSettingsNoShortcut:`이 설정 기억하기`,rememberUnavailable:`설정을 기억하려면 다시 연결하세요.`,settingsSaveFailed:`설정을 저장하지 못했습니다.`}}})))()}export{i as n,n as t};

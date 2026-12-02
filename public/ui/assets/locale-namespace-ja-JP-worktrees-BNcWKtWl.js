@@ -1,0 +1,3 @@
+import{n as e,r as t}from"./rolldown-runtime-CNOWq4Kh.js";var n=t({default:()=>r}),r;function i(){return(i=e((()=>{r={worktrees:{adminRequired:`閲覧のみです。ワークツリーの変更には operator.admin アクセス権限が必要です。`,newWorktree:`新しいワークツリー`,ownerManual:`手動`,ownerSession:`セッション`,ownerWorkboard:`ワークボード`,title:`管理対象のワークツリー`,subtitle:`OpenClaw が所有する、分離されたリポジトリのチェックアウト。`,cleanNow:`今すぐクリーンアップ`,name:`名前`,namePlaceholder:`自動`,baseBranch:`ベースブランチ`,baseBranchPlaceholder:`リモートのデフォルト`,repo:`リポジトリ`,empty:`管理対象のワークツリーはありません。`,restorable:`復元可能`,restore:`復元`,confirmDelete:`{name} のスナップショットを作成して削除しますか？`,confirmForceDelete:`スナップショットの作成に失敗しました: {error}
+
+スナップショットを作成せずに削除しますか？`}}})))()}export{n,i as t};

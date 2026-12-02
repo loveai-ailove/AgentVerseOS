@@ -1,0 +1,1 @@
+import{n as e,r as t}from"./rolldown-runtime-CNOWq4Kh.js";var n=t({default:()=>r}),r;function i(){return(i=e((()=>{r={capacityMeter:{workerSlots:`{total} 个槽位中有 {used} 个正忙`,unavailable:`槽位利用率不可用`,execHost:`Codex exec`}}})))()}export{i as n,n as t};

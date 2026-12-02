@@ -1,0 +1,1 @@
+import{n as e}from"./rolldown-runtime-CNOWq4Kh.js";import{K as t,M as n,U as r}from"./solid-runtime-iJy7wqu7.js";function i(e=`control`){return t(a)?.ref(e)}var a;function o(){return(o=e((()=>{r(),a=n(null)})))()}export{o as n,i as r,a as t};

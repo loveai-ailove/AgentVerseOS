@@ -1,0 +1,1 @@
+import{n as e,r as t}from"./rolldown-runtime-CNOWq4Kh.js";var n=t({default:()=>r}),r;function i(){return(i=e((()=>{r={skillGroups:{workspace:`Skills i arbetsytan`,learned:`Inlärda Skills`,builtIn:`Inbyggda Skills`,installed:`Installerade Skills`,extra:`Extra Skills`,other:`Övriga Skills`}}})))()}export{n,i as t};

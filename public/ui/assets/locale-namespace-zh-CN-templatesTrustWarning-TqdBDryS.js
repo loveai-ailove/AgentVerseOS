@@ -1,0 +1,1 @@
+import{n as e,r as t}from"./rolldown-runtime-CNOWq4Kh.js";var n=t({default:()=>r}),r;function i(){return(i=e((()=>{r={templatesTrustWarning:{title:`ClawHub 安全审核`,reviewRequired:`需要安全审核`,details:`查看安全报告`}}})))()}export{n,i as t};

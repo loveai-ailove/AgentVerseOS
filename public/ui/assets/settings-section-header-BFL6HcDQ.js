@@ -1,0 +1,1 @@
+import{n as e}from"./rolldown-runtime-CNOWq4Kh.js";import{d as t,u as n,x as r}from"./solid-runtime-iJy7wqu7.js";function i(e){var n=a(),r=n.firstChild;return t(r,()=>e.title),n}var a;function o(){return(o=e((()=>{n(),a=r(`<div class=settings-section__header><h2 class=settings-section__heading>`)})))()}export{o as n,i as t};

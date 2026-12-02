@@ -1,0 +1,1 @@
+import{n as e,r as t}from"./rolldown-runtime-CNOWq4Kh.js";var n=t({default:()=>r}),r;function i(){return(i=e((()=>{r={assistantPanel:{context:`در حال کار روی: {context}`,removeContext:`حذف زمینهٔ کاری`,includeContext:`گنجاندن زمینهٔ کاری`,selection:`متن انتخاب‌شده`,attachSelection:`پیوست کردن متن انتخاب‌شده`,removeSelection:`حذف متن انتخاب‌شده`}}})))()}export{i as n,n as t};

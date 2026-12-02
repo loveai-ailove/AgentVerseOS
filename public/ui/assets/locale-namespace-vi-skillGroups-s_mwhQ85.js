@@ -1,0 +1,1 @@
+import{n as e,r as t}from"./rolldown-runtime-CNOWq4Kh.js";var n=t({default:()=>r}),r;function i(){return(i=e((()=>{r={skillGroups:{workspace:`Skills trong không gian làm việc`,learned:`Skills đã học`,builtIn:`Skills tích hợp sẵn`,installed:`Skills đã cài đặt`,extra:`Skills bổ sung`,other:`Skills khác`}}})))()}export{n,i as t};

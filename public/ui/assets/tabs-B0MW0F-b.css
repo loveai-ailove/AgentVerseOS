@@ -1,0 +1,1 @@
+.oc-tabs{min-width:0}:where(.oc-tab){appearance:none;color:inherit;font:inherit;letter-spacing:inherit;text-align:inherit;cursor:var(--cursor-action);background:0 0;border:0;flex:none;margin:0}.oc-tab:disabled{opacity:.5;cursor:not-allowed}button:where(.oc-tab){font-weight:var(--control-ui-font-weight-semibold)}

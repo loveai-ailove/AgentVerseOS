@@ -1,0 +1,3 @@
+import{n as e,r as t}from"./rolldown-runtime-CNOWq4Kh.js";var n=t({default:()=>r}),r;function i(){return(i=e((()=>{r={worktrees:{adminRequired:`التصفح فقط. تتطلب تغييرات شجرة العمل صلاحية operator.admin.`,newWorktree:`شجرة عمل جديدة`,ownerManual:`يدوي`,ownerSession:`جلسة`,ownerWorkboard:`لوحة العمل`,title:`أشجار العمل المُدارة`,subtitle:`نسخ عمل معزولة من المستودع يملكها OpenClaw.`,cleanNow:`تنظيف الآن`,name:`الاسم`,namePlaceholder:`تلقائي`,baseBranch:`الفرع الأساسي`,baseBranchPlaceholder:`الفرع الافتراضي البعيد`,repo:`المستودع`,empty:`لا توجد أشجار عمل مُدارة.`,restorable:`قابل للاستعادة`,restore:`استعادة`,confirmDelete:`هل تريد إنشاء لقطة وحذف {name}?`,confirmForceDelete:`فشل إنشاء اللقطة: {error}
+
+هل تريد الحذف دون لقطة?`}}})))()}export{n,i as t};

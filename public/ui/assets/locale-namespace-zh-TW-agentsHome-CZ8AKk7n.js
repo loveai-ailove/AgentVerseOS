@@ -1,0 +1,1 @@
+import{n as e,r as t}from"./rolldown-runtime-CNOWq4Kh.js";var n=t({default:()=>r}),r;function i(){return(i=e((()=>{r={agentsHome:{pinnedAgents:`已釘選的代理`,noAssistantMessage:`尚無助理回覆`,viewSessions:`工作階段`,deleteAgentConfirm:`要刪除 {agent} 嗎？`,deleteAgentDetails:`其工作區、代理狀態和工作階段記錄將移至垃圾桶。其頻道帳號設定將保留。`,agentOptions:`{agent} 的選項`,working:`正在執行工作`}}})))()}export{i as n,n as t};

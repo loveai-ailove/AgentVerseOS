@@ -1,0 +1,1 @@
+import{n as e,r as t}from"./rolldown-runtime-CNOWq4Kh.js";var n=t({default:()=>r}),r;function i(){return(i=e((()=>{r={capacityMeter:{workerSlots:`{total} में से {used} स्लॉट व्यस्त`,unavailable:`स्लॉट उपयोग की जानकारी उपलब्ध नहीं है`,execHost:`Codex exec`}}})))()}export{i as n,n as t};

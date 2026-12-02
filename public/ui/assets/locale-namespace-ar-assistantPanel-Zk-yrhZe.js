@@ -1,0 +1,1 @@
+import{n as e,r as t}from"./rolldown-runtime-CNOWq4Kh.js";var n=t({default:()=>r}),r;function i(){return(i=e((()=>{r={assistantPanel:{context:`العمل على: {context}`,removeContext:`إزالة سياق العمل`,includeContext:`تضمين سياق العمل`,selection:`النص المحدد`,attachSelection:`إرفاق النص المحدد`,removeSelection:`إزالة النص المحدد`}}})))()}export{i as n,n as t};

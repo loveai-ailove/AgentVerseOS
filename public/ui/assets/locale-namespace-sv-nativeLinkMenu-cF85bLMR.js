@@ -1,0 +1,1 @@
+import{n as e,r as t}from"./rolldown-runtime-CNOWq4Kh.js";var n=t({default:()=>r}),r;function i(){return(i=e((()=>{r={nativeLinkMenu:{label:`Länkåtgärder`,openInline:`Öppna i webbläsarpanelen`,openExternal:`Öppna i standardwebbläsaren`,copy:`Kopiera länk`}}})))()}export{n,i as t};

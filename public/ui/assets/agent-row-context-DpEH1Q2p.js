@@ -1,0 +1,1 @@
+import{n as e}from"./rolldown-runtime-CNOWq4Kh.js";import{bA as t,xA as n}from"./control-ui-boot-shared-WFzIxL5b.js";function r(e){return e?i(e):a}var i,a;function o(){return(o=e((()=>{n(),i=t({read:e=>e,subscribe:(e,t)=>{let n=[e.agents,e.agentIdentity,e.gateway].map(e=>e.subscribe(t));return()=>n.forEach(e=>e())}}),a={read:()=>void 0,revision:()=>0}})))()}export{r as n,o as t};

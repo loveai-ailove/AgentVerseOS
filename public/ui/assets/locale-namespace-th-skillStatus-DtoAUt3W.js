@@ -1,0 +1,1 @@
+import{n as e,r as t}from"./rolldown-runtime-CNOWq4Kh.js";var n=t({default:()=>r}),r;function i(){return(i=e((()=>{r={skillStatus:{bundled:`รวมมาในตัว`,eligible:`มีสิทธิ์ใช้งาน`,blocked:`ถูกบล็อก`,disabled:`ปิดใช้งาน`,blockedAllowlist:`ถูกบล็อกโดยรายการที่อนุญาต`,blockedAgentFilter:`ถูกบล็อกโดยตัวกรองเอเจนต์`}}})))()}export{n,i as t};

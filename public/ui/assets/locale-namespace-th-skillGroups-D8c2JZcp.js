@@ -1,0 +1,1 @@
+import{n as e,r as t}from"./rolldown-runtime-CNOWq4Kh.js";var n=t({default:()=>r}),r;function i(){return(i=e((()=>{r={skillGroups:{workspace:`Skills ในพื้นที่ทำงาน`,learned:`Skills ที่เรียนรู้`,builtIn:`Skills ที่มีมาในตัว`,installed:`Skills ที่ติดตั้งแล้ว`,extra:`Skills เพิ่มเติม`,other:`Skills อื่นๆ`}}})))()}export{n,i as t};

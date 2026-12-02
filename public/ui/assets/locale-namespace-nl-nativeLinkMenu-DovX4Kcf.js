@@ -1,0 +1,1 @@
+import{n as e,r as t}from"./rolldown-runtime-CNOWq4Kh.js";var n=t({default:()=>r}),r;function i(){return(i=e((()=>{r={nativeLinkMenu:{label:`Linkacties`,openInline:`Openen in browserpaneel`,openExternal:`Openen in Standaardbrowser`,copy:`Link Kopiëren`}}})))()}export{n,i as t};

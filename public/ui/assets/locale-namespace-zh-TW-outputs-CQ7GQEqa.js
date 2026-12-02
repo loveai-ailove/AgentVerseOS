@@ -1,0 +1,1 @@
+import{n as e,r as t}from"./rolldown-runtime-CNOWq4Kh.js";var n=t({default:()=>r}),r;function i(){return(i=e((()=>{r={outputs:{viewAll:`檢視全部`,files:`檔案`,loading:`正在載入輸出…`,updating:`正在更新輸出…`,loadingDashboard:`正在載入儀表板…`,emptyTitle:`尚無輸出`,emptyDescription:`工作階段的檔案與儀表板會顯示在這裡。`}}})))()}export{n,i as t};

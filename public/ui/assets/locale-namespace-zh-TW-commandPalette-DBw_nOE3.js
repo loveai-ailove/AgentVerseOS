@@ -1,0 +1,1 @@
+import{n as e,r as t}from"./rolldown-runtime-CNOWq4Kh.js";var n=t({default:()=>r}),r;function i(){return(i=e((()=>{r={commandPalette:{newSessionSettings:`新工作階段設定`,rememberSettings:`記住 {shortcut} 的設定`,rememberSettingsNoShortcut:`記住這些設定`,rememberUnavailable:`請重新連線以記住設定。`,settingsSaveFailed:`無法儲存設定。`}}})))()}export{i as n,n as t};

@@ -1,0 +1,1 @@
+import{n as e,r as t}from"./rolldown-runtime-CNOWq4Kh.js";var n=t({default:()=>r}),r;function i(){return(i=e((()=>{r={skillDiscovery:{search:`搜尋技能`,settings:`技能設定`,libraryStatus:`技能庫中的技能。使用時機由工作階段中的選擇決定。`}}})))()}export{n,i as t};

@@ -1,0 +1,1 @@
+import{n as e,r as t}from"./rolldown-runtime-CNOWq4Kh.js";var n=t({default:()=>r}),r;function i(){return(i=e((()=>{r={skillDiscovery:{search:`Пошук навичок`,settings:`Налаштування навички`,libraryStatus:`Навичка з бібліотеки. Її використання залежить від вибору в сеансі.`}}})))()}export{n,i as t};

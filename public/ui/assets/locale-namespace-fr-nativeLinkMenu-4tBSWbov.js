@@ -1,0 +1,1 @@
+import{n as e,r as t}from"./rolldown-runtime-CNOWq4Kh.js";var n=t({default:()=>r}),r;function i(){return(i=e((()=>{r={nativeLinkMenu:{label:`Actions du lien`,openInline:`Ouvrir dans le panneau du navigateur`,openExternal:`Ouvrir dans le navigateur par défaut`,copy:`Copier le lien`}}})))()}export{n,i as t};
