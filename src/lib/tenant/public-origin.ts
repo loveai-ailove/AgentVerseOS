@@ -38,3 +38,17 @@ export function userEntryOrigin(request: Request): string {
   if (!hostname) return `${proto}://localhost:${cfgPort}`;
   return `${proto}://${hostname}:${cfgPort}`;
 }
+
+/**
+ * 与 userEntryOrigin 同源规则，但不依赖 Request：供服务端写配置的场景使用
+ * （典型：智能体头像 URL —— gateway 只接受 workspace 内相对路径 / http(s) URL /
+ * data URI，写 "/ui/xxx.svg" 会被整份拒绝）。TENANT_PUBLIC_HOST 允许带 http(s):// 前缀。
+ */
+export function entryOriginFromEnv(): string {
+  const cfgHost = (process.env.TENANT_PUBLIC_HOST ?? "").trim();
+  const cfgPort = (process.env.TENANT_ENTRY_PORT ?? "8890").trim() || "8890";
+  if (/^https?:\/\//i.test(cfgHost)) return cfgHost.replace(/\/+$/, "");
+  const host =
+    cfgHost && cfgHost !== "127.0.0.1" && cfgHost !== "localhost" ? cfgHost : "127.0.0.1";
+  return `http://${host}:${cfgPort}`;
+}

@@ -18,6 +18,7 @@ import {
   savePersona,
   type AgentSettingsInput,
 } from "@/lib/tenant/agent-config";
+import { agentLogoAvatar } from "@/lib/tenant/provision";
 
 function parseRestart(v: unknown): ConfigRestartMode {
   if (v === "always") return "always";
@@ -45,13 +46,20 @@ export async function GET(request: Request) {
       new URL(request.url).searchParams.get("withPersona") === "1";
     if (tenant === TEMPLATE_TENANT_ID) {
       const d = await getTemplateAgentSettings();
-      return NextResponse.json(withPersona ? d : { settings: d.settings });
+      return NextResponse.json({
+        ...(withPersona ? d : { settings: d.settings }),
+        agentLogoAvatar: agentLogoAvatar(),
+      });
     }
     const settings = await getAgentSettings(tenant);
     if (withPersona) {
-      return NextResponse.json({ settings, persona: await getPersona(tenant) });
+      return NextResponse.json({
+        settings,
+        persona: await getPersona(tenant),
+        agentLogoAvatar: agentLogoAvatar(),
+      });
     }
-    return NextResponse.json({ settings });
+    return NextResponse.json({ settings, agentLogoAvatar: agentLogoAvatar() });
   } catch (e) {
     return handleApiError(e, "加载智能体配置失败");
   }

@@ -34,6 +34,7 @@ import {
   type ConfigRestartMode,
 } from "./ops";
 import { getToolPolicy } from "./tool-catalog";
+import { entryOriginFromEnv } from "./public-origin";
 
 const log = (...a: unknown[]) => console.log("[agent-config]", ...a);
 
@@ -171,8 +172,14 @@ export async function saveAgentSettings(
   if (input.identity) {
     const id = { ...(main.identity ?? {}) };
     for (const k of ["name", "emoji", "theme", "avatar"] as const) {
-      const v = input.identity[k];
+      let v = input.identity[k];
       if (v === undefined) continue;
+      // 头像：gateway 只接受 workspace 内相对路径 / http(s) URL / data URI
+      // （validateIdentityAvatar），站内路径如 "/ui/agentverse-logo.svg" 会让整份配置
+      // 校验失败、内容不落盘。这里把以 "/" 开头的值补成用户入口绝对 URL。
+      if (k === "avatar" && typeof v === "string" && v.startsWith("/") && !v.startsWith("//")) {
+        v = `${entryOriginFromEnv()}${v}`;
+      }
       if (v) id[k] = v;
       else delete id[k];
     }

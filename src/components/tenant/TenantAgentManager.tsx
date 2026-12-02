@@ -24,9 +24,10 @@ interface PersonaFile {
 }
 type Restart = "never" | "if-running" | "always";
 
-/** 平台内置品牌头像（员工端聊天 UI 侧栏智能体卡显示）：/ui 下静态资源，
- *  control-ui 头像解析器对 resourceBasePath 内路径直出，不写死 host:port。 */
-const AGENT_LOGO_AVATAR = "/ui/agentverse-logo.svg";
+/** 平台内置品牌头像（员工端聊天 UI 侧栏智能体卡显示）的提示文案；
+ *  真实值由后端按用户统一入口拼成绝对 URL（gateway 不接受站内相对路径）。 */
+const AGENT_LOGO_HINT = "/ui/agentverse-logo.svg";
+const FALLBACK_LOGO_AVATAR = `${typeof window !== "undefined" ? window.location.origin : ""}${AGENT_LOGO_HINT}`;
 
 const RESTART_OPTS: Array<{ v: Restart; label: string }> = [
   { v: "if-running", label: "仅运行中重启" },
@@ -41,6 +42,7 @@ export function TenantAgentManager({ tenant }: { tenant: string }) {
   const [tab, setTab] = useState<"persona" | "identity">("persona");
 
   const [settings, setSettings] = useState<Settings | null>(null);
+  const [logoAvatar, setLogoAvatar] = useState(FALLBACK_LOGO_AVATAR);
   const [persona, setPersona] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -73,10 +75,11 @@ export function TenantAgentManager({ tenant }: { tenant: string }) {
     setError("");
     setMsg("");
     try {
-      const d = await adminFetch<{ settings: { identity: Settings["identity"]; primaryModel: string }; persona: PersonaFile[] }>(
+      const d = await adminFetch<{ settings: { identity: Settings["identity"]; primaryModel: string }; persona: PersonaFile[]; agentLogoAvatar?: string }>(
         `/api/admin/tenants/agents?tenant=${encodeURIComponent(effTenant)}&withPersona=1`,
       );
       setSettings({ identity: d.settings.identity, primaryModel: d.settings.primaryModel });
+      if (d.agentLogoAvatar) setLogoAvatar(d.agentLogoAvatar);
       const p: Record<string, string> = {};
       for (const f of d.persona) p[f.file] = f.content ?? "";
       setPersona(p);
@@ -299,10 +302,10 @@ export function TenantAgentManager({ tenant }: { tenant: string }) {
                         onClick={() =>
                           setSettings({
                             ...settings,
-                            identity: { ...settings.identity, avatar: AGENT_LOGO_AVATAR },
+                            identity: { ...settings.identity, avatar: logoAvatar },
                           })
                         }
-                        title={`填入平台内置 AgentVerse logo（${AGENT_LOGO_AVATAR}），保存后员工端智能体卡显示该图标`}
+                        title={`填入平台内置 AgentVerse logo（${logoAvatar}），保存后员工端智能体卡显示该图标`}
                         className="rounded-lg bg-gray-100 px-3 py-1.5 text-xs font-medium text-gray-600 hover:bg-gray-200 disabled:opacity-50"
                       >
                         使用 AgentVerse logo
