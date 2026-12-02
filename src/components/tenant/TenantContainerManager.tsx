@@ -32,6 +32,16 @@ interface ContainerStat {
   mem: string;
   cpu: string;
 }
+/** 孤儿租户：sys_tenant 有记录但无同名 sys_user（删用户未清租户的残留） */
+interface OrphanTenant {
+  id: string;
+  label: string;
+  status: string;
+  container: string;
+  containerState: TenantRow["containerState"];
+  stateDir: string;
+  stateExists: boolean;
+}
 
 const STATE_LABEL: Record<TenantRow["containerState"], [string, string]> = {
   running: ["运行中", "bg-emerald-50 text-emerald-700"],
@@ -41,12 +51,14 @@ const STATE_LABEL: Record<TenantRow["containerState"], [string, string]> = {
 const TENANT_STATUS: Record<string, string> = {
   PENDING: "供给中",
   ACTIVE: "正常",
+  DISABLED: "已禁用",
   FAILED: "失败",
 };
 const PAGE_SIZE = 10;
 
 export function TenantContainerManager() {
   const [tenants, setTenants] = useState<TenantRow[]>([]);
+  const [orphans, setOrphans] = useState<OrphanTenant[]>([]);
   const [tenantsLoaded, setTenantsLoaded] = useState(false);
   const [stats, setStats] = useState<ContainerStat[]>([]);
   const [resources, setResources] = useState<Resources | null>(null);
@@ -65,9 +77,11 @@ export function TenantContainerManager() {
         tenants: TenantRow[];
         stats: ContainerStat[];
         resources: Resources;
+        orphans?: OrphanTenant[];
         time: number;
       }>(`/api/admin/tenants${withStats ? "?withStats=1" : ""}`);
       setTenants(d.tenants);
+      setOrphans(d.orphans ?? []);
       setTenantsLoaded(true);
       setResources(d.resources);
       setTime(d.time);
@@ -89,11 +103,14 @@ export function TenantContainerManager() {
     };
   }, [load]);
 
-  const doAction = async (t: TenantRow, action: "stop" | "start" | "restart" | "destroy") => {
-    const label = { stop: "停止", start: "启动", restart: "重启", destroy: "销毁" }[action];
+  const doAction = async (
+    t: TenantRow,
+    action: "stop" | "start" | "restart" | "disable" | "enable",
+  ) => {
+    const label = { stop: "停止", start: "启动", restart: "重启", disable: "禁用", enable: "启用" }[action];
     if (
-      action === "destroy" &&
-      !confirm(`销毁 ${t.id} 的容器？\nstate 卷与注册表保留，下次登录自动重建。`)
+      action === "disable" &&
+      !confirm(`禁用 ${t.id}？\n容器会被停止，且该账号的聊天入口下线；state 卷与对话数据保留，可随时重新启用。`)
     )
       return;
     setBusy(t.id + ":" + action);
@@ -106,6 +123,37 @@ export function TenantContainerManager() {
       await load(true);
     } catch (e) {
       setActionMsg(`${t.id} ${label}失败：${(e as Error).message}`);
+    } finally {
+      setBusy("");
+    }
+  };
+
+  /** 销毁 = 彻底删除（不可逆）：删容器 + 专属网络 + state 目录 + 注册表。需输入租户 id 二次确认。
+   *  以前「销毁（删容器、保留 state）」与「彻底清理」两个入口并存，语义冲突；
+   *  2026-12-02 用户定案：只保留「销毁」，行为即原彻底清理。 */
+  const doPurge = async (t: { id: string }, verb = "销毁") => {
+    if (
+      !confirm(
+        `${verb} ${t.id}？\n将删除：容器、专属网络、state 目录（对话/记忆/配置全部不可恢复）、注册表记录。`,
+      )
+    )
+      return;
+    const typed = prompt(`请输入租户 id「${t.id}」确认${verb}：`);
+    if (typed === null) return;
+    if (typed.trim() !== t.id) {
+      setActionMsg(`确认不匹配（输入 ${typed.trim() || "空"}），已取消`);
+      return;
+    }
+    setBusy(t.id + ":purge");
+    setActionMsg(`正在${verb} ${t.id} …`);
+    try {
+      const d = await adminFetch<{ status: string; stateRemoved?: boolean }>("/api/admin/tenants", {
+        body: { tenantId: t.id, action: "purge", confirm: t.id },
+      });
+      setActionMsg(`${t.id} 已${verb}（state ${d.stateRemoved ? "已删除" : "未删除"}）`);
+      await load(true);
+    } catch (e) {
+      setActionMsg(`${t.id} ${verb}失败：${(e as Error).message}`);
     } finally {
       setBusy("");
     }
@@ -289,10 +337,27 @@ export function TenantContainerManager() {
                         >
                           编辑
                         </button>
+                        {t.status === "ACTIVE" ? (
+                          <button
+                            disabled={isBusy}
+                            onClick={() => doAction(t, "disable")}
+                            className="rounded-lg bg-amber-50 px-3 py-1.5 text-xs font-medium text-amber-700 hover:bg-amber-100 disabled:opacity-50"
+                          >
+                            禁用
+                          </button>
+                        ) : (
+                          <button
+                            disabled={isBusy}
+                            onClick={() => doAction(t, "enable")}
+                            className="rounded-lg bg-emerald-50 px-3 py-1.5 text-xs font-medium text-emerald-700 hover:bg-emerald-100 disabled:opacity-50"
+                          >
+                            启用
+                          </button>
+                        )}
                         <button
                           disabled={isBusy}
-                          onClick={() => doAction(t, "destroy")}
-                          className="rounded-lg bg-red-50 px-3 py-1.5 text-xs font-medium text-red-600 hover:bg-red-100 disabled:opacity-50"
+                          onClick={() => doPurge(t)}
+                          className="rounded-lg bg-red-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-red-700 disabled:opacity-50"
                         >
                           销毁
                         </button>
@@ -312,6 +377,39 @@ export function TenantContainerManager() {
           </tbody>
         </table>
       </div>
+
+      {/* 孤儿租户（sys_tenant 有记录但无同名账号） */}
+      {orphans.length > 0 && (
+        <div className="rounded-2xl bg-white p-4 shadow-sm ring-1 ring-amber-200">
+          <div className="mb-1 text-sm font-medium text-amber-700">
+            孤儿租户（{orphans.length}）
+          </div>
+          <p className="mb-3 text-xs text-gray-500">
+            注册表里有、但系统用户已不存在：删用户时未清理的残留。可直接彻底清理释放容器、网段与磁盘。
+          </p>
+          <div className="space-y-2">
+            {orphans.map((o) => (
+              <div
+                key={o.id}
+                className="flex flex-wrap items-center gap-3 rounded-xl bg-amber-50/70 px-3 py-2 text-xs"
+              >
+                <span className="font-mono font-medium text-gray-800">{o.id}</span>
+                <span className={TENANT_STATUS[o.status] ? "text-gray-600" : "text-gray-400"}>
+                  {STATE_LABEL[o.containerState][0]} · {TENANT_STATUS[o.status] || o.status}
+                </span>
+                <span className="text-gray-400">state 目录{o.stateExists ? "存在" : "不存在"}</span>
+                <button
+                  disabled={busy !== ""}
+                  onClick={() => doPurge(o, "彻底清理")}
+                  className="ml-auto rounded-lg bg-red-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-red-700 disabled:opacity-50"
+                >
+                  彻底清理
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* 分页 */}
       {tenants.length > PAGE_SIZE && (

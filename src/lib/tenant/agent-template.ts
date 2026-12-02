@@ -7,7 +7,10 @@
  *   - workspace/AGENTS.md、IDENTITY.md、SOUL.md（人设/身份，整体下发）
  * 语义约定：
  *   - 管控路径的值【整体替换】（不做深递归合并）→ diff 与 sync 完全对称，
- *     同步后对账必然 clean；
+ *     同步后对账必然 clean；唯一例外是标了 mode: "merge-keys" 的路径；
+ *   - skills.entries 用键级合并：只强制模板里出现的技能键，保留租户运行态自行
+ *     登记的其它键（gateway 启动后会把插件自带技能如 block-kit/slack 写回配置，
+ *     整体替换会被它立刻补全 → 对账永远显示漂移）；
  *   - 非管控字段（gateway.auth.password/token、trustedProxies 网段、label、
  *     meta/wizard 等）永不在表内 → 租户身份字段不会被覆盖、对账不误报；
  *   - 数据面（USER.md/DREAMS.md/workspace/memory/deliverables/会话 sqlite）
@@ -34,6 +37,7 @@ import { loadTenantConfig, saveTenantConfig, type ConfigRestartMode } from "./op
 import { getToolPolicy } from "./tool-catalog";
 import type { AgentSettingsInput, McpServerInput } from "./agent-config";
 import { normalizeMcpServers } from "./agent-config";
+import { normalizeAvatarValue } from "./avatar";
 import { checkNoPlaintextModelKey } from "./catalog";
 
 const log = (...a: unknown[]) => console.log("[agent-template]", ...a);
@@ -45,6 +49,11 @@ export interface ManagedPath {
   label: string;
   /** 期望的 JSON 值类型（校验用） */
   type: "object" | "string[]" | "string" | "boolean" | "number";
+  /**
+   * replace（默认）：模板值整体替换租户值，模板未包含则从租户删除；
+   * merge-keys：只按模板里出现的键逐一覆盖，租户多出来的键保留。
+   */
+  mode?: "replace" | "merge-keys";
 }
 
 /**
@@ -65,7 +74,9 @@ export const MANAGED_PATHS: ManagedPath[] = [
   { path: "tools.web.search.enabled", label: "联网搜索", type: "boolean" },
   { path: "tools.web.fetch.enabled", label: "网页抓取", type: "boolean" },
   { path: "plugins.entries", label: "插件开关", type: "object" },
-  { path: "skills.entries", label: "技能开关", type: "object" },
+  // gateway 会在启动/重启后把插件自带技能写回 skills.entries（实测 block-kit、slack），
+  // 因此这里只做键级合并：模板里的键强制生效，租户多出来的键不算漂移。
+  { path: "skills.entries", label: "技能开关", type: "object", mode: "merge-keys" },
   { path: "mcp.servers", label: "MCP Servers", type: "object" },
   { path: "memory.search", label: "向量记忆", type: "object" },
   { path: "ui.prefs", label: "UI 偏好", type: "object" },
@@ -145,6 +156,11 @@ function stable(v: unknown): unknown {
 }
 
 const eq = (a: unknown, b: unknown) => JSON.stringify(stable(a)) === JSON.stringify(stable(b));
+
+/** 只接受纯对象（数组/null 返回 null），用于键级合并语义 */
+function asRecord(v: unknown): Record<string, unknown> | null {
+  return v != null && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
+}
 
 // ---------- 校验（保存前置，第 12 点） ----------
 
@@ -291,6 +307,28 @@ export async function extractTemplateFromTenant(tenantId: string): Promise<Templ
 
 const inflight = new Set<string>();
 
+/**
+ * 归一化模板里的 identity.avatar。
+ * 历史模板（v7 存 /ui/...，v8/v9 存 http 绝对 URL）员工端都渲染不出来，
+ * 下发/对账前统一换成 data URI；无法识别则按未设置处理，不阻断其它字段。
+ */
+function normalizedTemplateOpenclaw(files: TemplateFiles): Record<string, unknown> {
+  const oc = structuredClone(files.openclaw ?? {}) as Record<string, unknown>;
+  const identity = getPath(oc, "agents.entries.main.identity");
+  if (identity && typeof identity === "object") {
+    const id = identity as Record<string, unknown>;
+    if (typeof id.avatar === "string" && id.avatar.trim()) {
+      try {
+        id.avatar = normalizeAvatarValue(id.avatar);
+      } catch (e) {
+        log(`模板头像无法归一化，按未设置处理：${errMsg(e)}`);
+        delete id.avatar;
+      }
+    }
+  }
+  return oc;
+}
+
 /** 同步单租户：openclaw 管控字段 merge（整体替换）+ 人设整体下发 */
 export async function syncTenant(
   tenantId: string,
@@ -302,9 +340,17 @@ export async function syncTenant(
   try {
     const { config } = await loadTenantConfig(tenantId);
     const cfg = config as Record<string, unknown>;
-    const tpl = files.openclaw ?? {};
+    const tpl = normalizedTemplateOpenclaw(files);
     for (const mp of MANAGED_PATHS) {
       const v = getPath(tpl, mp.path);
+      if (mp.mode === "merge-keys") {
+        const want = asRecord(v);
+        if (!want) continue; // 模板不含该路径 = 不干预租户现状
+        const merged = { ...(asRecord(getPath(cfg, mp.path)) ?? {}) };
+        for (const [k, kv] of Object.entries(want)) merged[k] = kv;
+        setPath(cfg, mp.path, merged);
+        continue;
+      }
       if (v === undefined) deletePath(cfg, mp.path);
       else setPath(cfg, mp.path, v);
     }
@@ -388,10 +434,29 @@ export async function diffTenant(tenantId: string, files: TemplateFiles): Promis
   const diffs: ConfigDiff[] = [];
   const { config } = await loadTenantConfig(tenantId);
   const cfg = config as Record<string, unknown>;
-  const tpl = files.openclaw ?? {};
+  const tpl = normalizedTemplateOpenclaw(files);
   for (const mp of MANAGED_PATHS) {
     const tv = getPath(tpl, mp.path);
     const cv = getPath(cfg, mp.path);
+    if (mp.mode === "merge-keys") {
+      const want = asRecord(tv);
+      if (!want) continue;
+      const has = asRecord(cv) ?? {};
+      const drift: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(want)) {
+        if (!eq(v, has[k])) drift[k] = has[k];
+      }
+      if (Object.keys(drift).length) {
+        diffs.push({
+          file: "openclaw.json",
+          path: mp.path,
+          label: mp.label,
+          template: brief(want),
+          tenant: brief(drift),
+        });
+      }
+      continue;
+    }
     if (!eq(tv, cv)) {
       diffs.push({
         file: "openclaw.json",
@@ -712,8 +777,10 @@ export async function saveTemplateAgentSettings(
       const cur = (getPath(oc, "agents.entries.main.identity") ?? {}) as Record<string, unknown>;
       const next = { ...cur };
       for (const k of ["name", "emoji", "theme", "avatar"] as const) {
-        const v = input.identity[k];
+        let v = input.identity[k];
         if (v === undefined) continue;
+        // 模板也存 data URI：同步到租户后员工端 control-ui 才渲染得出来
+        if (k === "avatar" && typeof v === "string") v = normalizeAvatarValue(v);
         if (v) next[k] = v;
         else delete next[k];
       }

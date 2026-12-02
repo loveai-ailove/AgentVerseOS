@@ -155,6 +155,16 @@ export async function POST(request: Request) {
       requestParam: JSON.stringify(body),
     });
 
+    // 同名租户曾被禁用（删除旧用户时联动禁用）→ 新建同名账号时自动恢复入口，
+    // 复用原 state 卷（对话/记忆）；失败不影响建号，可在容器管理里手动启用。
+    try {
+      const { enableTenant } = await import("@/lib/tenant/ops");
+      const tenant = await rawPrisma.tenant.findUnique({ where: { id: user.username } });
+      if (tenant && tenant.status !== "ACTIVE") await enableTenant(user.username);
+    } catch (e) {
+      console.error(`[users] 新增用户 ${user.username} 时恢复租户失败:`, e);
+    }
+
     return NextResponse.json(user, { status: 201 });
   } catch (error) {
     return handleApiError(error, "创建系统用户失败");

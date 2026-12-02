@@ -5,9 +5,24 @@ import { usePathname } from "next/navigation";
 import { useEffect, useState } from "react";
 import type { SidebarMenuItem } from "@/types/system";
 
+/**
+ * 菜单链接目标：目录（DIRECTORY）自身没有页面（如 /admin/tenants、/admin/system、
+ * /admin/logs），直接跳目录 path 会 404。这里让目录跳到其第一个可访问的菜单子项，
+ * 子项也全是目录时递归下探；没有子项才退回目录自身 path。
+ */
+function resolveHref(item: SidebarMenuItem): string | null {
+  if (item.type === "MENU") return item.path;
+  for (const child of item.children) {
+    const href = resolveHref(child);
+    if (href) return href;
+  }
+  return item.path;
+}
+
 function SidebarNode({ item, pathname, onClick }: { item: SidebarMenuItem; pathname: string; onClick?: () => void }) {
   const [expanded, setExpanded] = useState(true);
   const hasChildren = item.children.length > 0;
+  const href = resolveHref(item);
 
   const isActive = item.path
     ? item.path === "/admin"
@@ -17,10 +32,10 @@ function SidebarNode({ item, pathname, onClick }: { item: SidebarMenuItem; pathn
 
   return (
     <div className="space-y-1">
-      {item.path ? (
+      {href ? (
         <div className="flex items-center">
           <Link
-            href={item.path}
+            href={href}
             onClick={onClick}
             className={`block flex-1 rounded-lg px-3 py-2 text-sm transition ${
               isActive ? "bg-blue-600 text-white" : "text-gray-700 hover:bg-gray-100"

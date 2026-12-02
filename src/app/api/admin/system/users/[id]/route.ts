@@ -178,14 +178,29 @@ export async function DELETE(
     const user = await ensureUserExists(scopedPrisma, userId);
     await rawPrisma.sysUser.delete({ where: { id: userId } });
 
+    // 删除用户联动（2026-12-02 用户定案 B 方案）：租户 id = 用户名 → 停容器 + status=DISABLED，
+    // 保留 state 卷（对话/记忆留档），nginx 入口与登录侧的 ensureTenantFor 都会拦住重建。
+    // 联动失败不回滚用户删除（账号已经删了，租户在容器管理里可再「启用/彻底清理」）。
+    let tenantNote = "";
+    try {
+      const { disableTenant } = await import("@/lib/tenant/ops");
+      const r = await disableTenant(user.username);
+      if (r.status === "disabled") {
+        tenantNote = `；聊天实例已禁用${r.stopped ? "（容器已停止）" : ""}，数据保留`;
+      }
+    } catch (e) {
+      tenantNote = "；聊天实例禁用失败，请到容器管理手动处理";
+      console.error(`[users] 删除用户 ${user.username} 时禁用租户失败:`, e);
+    }
+
     await logOperation({
       request,
       module: "用户管理",
       operType: OperType.DELETE,
-      description: `删除用户: ${user.username}`,
+      description: `删除用户: ${user.username}${tenantNote}`,
     });
 
-    return NextResponse.json({ message: "删除成功" });
+    return NextResponse.json({ message: `删除成功${tenantNote}` });
   } catch (error) {
     return handleApiError(error, "删除系统用户失败");
   }

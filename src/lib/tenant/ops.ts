@@ -23,8 +23,9 @@ import {
   waitForGateway,
   resolveStateDir,
   stateRootDir,
+  tenantNetName,
 } from "./docker";
-import { ensureTenantFor } from "./provision";
+import { ensureTenantFor, syncNginx } from "./provision";
 
 const log = (...a: unknown[]) => console.log("[ops]", ...a);
 
@@ -216,13 +217,133 @@ export async function tenantAction(tenantId: string, action: TenantAction): Prom
     return "restarted";
   }
 
-  // destroy：仅删容器（state 卷与注册表保留，下次登录自动重建）
-  const { code, stderr } = await run("docker", ["rm", "-f", name], 30_000);
-  if (code !== 0 && !/no such container/i.test(stderr)) {
-    throw new Error(`docker rm failed: ${stderr.slice(-300)}`);
+  // destroy 已废弃（2026-12-02 用户定案）：原语义「只删容器、保留 state/注册表」与
+  // 「彻底清理」两个入口语义冲突，现在只保留一个「销毁」= 彻底清理（purge，需输入
+  // 租户 id 二次确认）。这里显式报错，防止旧前端/脚本绕过 API 的 confirm 造成不可逆删除。
+  if (action === "destroy") {
+    throw new Error(
+      "销毁已合并到彻底清理：请使用 action=purge 并携带 confirm=<tenantId>（删除容器/网络/state/注册表，不可恢复）",
+    );
   }
-  log(`租户 ${tenantId} 容器已销毁`);
-  return "destroyed";
+  throw new Error(`未知操作 ${String(action)}`);
+}
+
+// ---------- 删除用户联动 / 彻底清理 / 孤儿租户（2026-12-02 用户定案 B 方案）----------
+
+/**
+ * 禁用租户（删系统用户时联动）：停容器 + status=DISABLED，**保留** state 卷与注册表。
+ * - DISABLED 的租户不在 nginx 配置里（syncNginx 只生成 ACTIVE），gateway 入口直接 404；
+ * - ensureTenantFor 也会因 status !== "ACTIVE" 拒绝重建（登录侧再兜一道）；
+ * - 数据完整留档：以后在容器管理里「启用」即可恢复（同名用户重建后自动启用）。
+ * docker stop 失败不回滚 status（宁可禁用不放行）。
+ */
+export async function disableTenant(tenantId: string): Promise<{ status: string; stopped: boolean; container: string }> {
+  const tenant = await prisma.tenant.findUnique({ where: { id: tenantId } });
+  if (!tenant) return { status: "absent", stopped: false, container: "" };
+  const name = resolveContainerName(tenant);
+  let stopped = false;
+  try {
+    const st = await containerState(name);
+    if (st === "running") {
+      const { code, stderr } = await run("docker", ["stop", name], 60_000);
+      if (code !== 0) throw new Error(`docker stop failed: ${stderr.slice(-300)}`);
+      stopped = true;
+      log(`租户 ${tenantId} 容器已停止（删除用户联动）`);
+    }
+  } finally {
+    await prisma.tenant.update({ where: { id: tenantId }, data: { status: "DISABLED" } });
+    await syncNginx().catch((e) => log("syncNginx 失败（禁用）", errMsg(e)));
+  }
+  return { status: "disabled", stopped, container: name };
+}
+
+/** 启用被禁用的租户（status → ACTIVE + 重建 nginx 入口）；容器按需由下次登录/启动拉起 */
+export async function enableTenant(tenantId: string): Promise<string> {
+  const tenant = await prisma.tenant.findUnique({ where: { id: tenantId } });
+  if (!tenant) throw new Error(`租户 ${tenantId} 不存在`);
+  await prisma.tenant.update({ where: { id: tenantId }, data: { status: "ACTIVE" } });
+  await syncNginx();
+  log(`租户 ${tenantId} 已启用`);
+  return "enabled";
+}
+
+export interface PurgeResult {
+  container: string;
+  stateDir: string;
+  stateRemoved: boolean;
+}
+
+/**
+ * 彻底清理（不可逆）：删容器 + 删专属网络 + 删 state 目录 + 删 sys_tenant 注册表 + 重生成 nginx。
+ * 只能由显式二次确认的入口调用（API 侧要求 confirm 与 tenantId 一致）。
+ * 安全阀：state 目录必须位于 stateRootDir() 之下，且不允许等于根目录本身。
+ */
+export async function purgeTenant(tenantId: string): Promise<PurgeResult> {
+  const tenant = await prisma.tenant.findUnique({ where: { id: tenantId } });
+  if (!tenant) throw new Error(`租户 ${tenantId} 不存在`);
+  const name = resolveContainerName(tenant);
+
+  const rm = await run("docker", ["rm", "-f", name], 30_000);
+  if (rm.code !== 0 && !/no such container/i.test(rm.stderr)) {
+    throw new Error(`docker rm failed: ${rm.stderr.slice(-300)}`);
+  }
+  // 专属网络也要回收：否则 10.44.x.0/24 网段被占住，同 idx 新租户无法建网
+  await run("docker", ["network", "rm", tenantNetName(tenantId)], 30_000).catch(() => undefined);
+
+  const root = stateRootDir();
+  const stateDir = path.join(root, tenantId);
+  const safe = path.resolve(stateDir).startsWith(path.resolve(root) + path.sep);
+  let stateRemoved = false;
+  if (safe) {
+    try {
+      await fsp.rm(stateDir, { recursive: true, force: true });
+      stateRemoved = true;
+    } catch (e) {
+      log(`租户 ${tenantId} state 目录删除失败`, errMsg(e));
+    }
+  } else {
+    log(`租户 ${tenantId} state 目录越界，已跳过删除：${stateDir}`);
+  }
+
+  await prisma.tenant.delete({ where: { id: tenantId } });
+  await syncNginx();
+  log(`租户 ${tenantId} 已彻底清理（容器/网络/state/注册表）`);
+  return { container: name, stateDir, stateRemoved };
+}
+
+export interface OrphanTenantRow {
+  id: string;
+  label: string;
+  status: string;
+  container: string;
+  containerState: TenantRow["containerState"];
+  stateDir: string;
+  stateExists: boolean;
+}
+
+/** 孤儿租户巡检：sys_tenant 有记录但 sys_user 里没有同名账号（删用户没清租户的残留） */
+export async function listOrphanTenants(): Promise<OrphanTenantRow[]> {
+  const [tenants, users] = await Promise.all([
+    prisma.tenant.findMany({ orderBy: { createdAt: "asc" } }),
+    prisma.sysUser.findMany({ select: { username: true } }),
+  ]);
+  const alive = new Set(users.map((u) => u.username));
+  const out: OrphanTenantRow[] = [];
+  for (const t of tenants) {
+    if (alive.has(t.id)) continue;
+    const name = resolveContainerName(t);
+    const stateDir = path.join(stateRootDir(), t.id);
+    out.push({
+      id: t.id,
+      label: t.label,
+      status: t.status,
+      container: name,
+      containerState: await containerState(name),
+      stateDir,
+      stateExists: fs.existsSync(stateDir),
+    });
+  }
+  return out;
 }
 
 // ---------- 日志 ----------

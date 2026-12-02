@@ -5,8 +5,12 @@ import { logOperation } from "@/lib/logger";
 import { OperType } from "@/generated/prisma/client";
 import {
   containerStats,
+  disableTenant,
+  enableTenant,
   hostResources,
+  listOrphanTenants,
   listTenants,
+  purgeTenant,
   tenantAction,
   type TenantRow,
 } from "@/lib/tenant/ops";
@@ -23,7 +27,14 @@ function maskSecret(s: string): string {
  * GET  ?withStats=1 → 租户列表 + docker stats + 主机资源
  *      （默认不带 stats：秒开，前端异步补拉；stats 走 10s 轮询）
  *      每个租户附 secretMasked（x-oc-secret 掩码，完整值只在轮换时返回一次）
- * POST { tenantId, action: stop|start|restart|destroy }
+ *      同时返回 orphans：sys_tenant 有记录但无同名 sys_user 的残留租户
+ * POST { tenantId, action: stop|start|restart }
+ *      destroy 已废弃（2026-12-02 用户定案）：旧「只删容器保留 state」与彻底清理冲突，
+ *        统一走 action=purge；action=destroy 现在会返回错误提示，不再执行任何删除。
+ *      { tenantId, action: "disable" } → 停容器 + status=DISABLED（保留 state）
+ *      { tenantId, action: "enable" } → status=ACTIVE + 重建 nginx 入口
+ *      { tenantId, action: "purge", confirm } → 彻底清理（删容器/网络/state/注册表），
+ *        confirm 必须等于 tenantId（二次确认）
  *      { tenantId, action: "rotate-secret" } → 轮换 x-oc-secret（nginx 重载，返回新值一次）
  *      { tenantId, action: "set-secret", secret } → 手动修改密钥（仅 nginx reload，不重建容器）
  *      { tenantId, action: "rename", label } → 改显示名
@@ -35,7 +46,11 @@ export async function GET(request: Request) {
     await requireApiPermission("tenant:ops:list");
     const params = new URL(request.url).searchParams;
     const withStats = params.get("withStats") === "1";
-    const [tenants, resources] = await Promise.all([listTenants(), hostResources(200)]);
+    const [tenants, resources, orphans] = await Promise.all([
+      listTenants(),
+      hostResources(200),
+      listOrphanTenants(),
+    ]);
     // 密钥掩码（列表展示用；完整值不落前端）
     const { prisma } = await import("@/lib/prisma");
     const secretRows = await prisma.tenant.findMany({
@@ -51,9 +66,9 @@ export async function GET(request: Request) {
       }));
     if (withStats) {
       const stats = await containerStats();
-      return NextResponse.json({ tenants: rows, stats, resources, time: Date.now() });
+      return NextResponse.json({ tenants: rows, stats, resources, orphans, time: Date.now() });
     }
-    return NextResponse.json({ tenants: rows, stats: [], resources, time: Date.now() });
+    return NextResponse.json({ tenants: rows, stats: [], resources, orphans, time: Date.now() });
   } catch (e) {
     return handleApiError(e, "加载租户列表失败");
   }
@@ -68,6 +83,7 @@ export async function POST(request: Request) {
       action?: string;
       label?: string;
       secret?: string;
+      confirm?: string;
       gatewayPort?: number | null;
       containerIp?: string | null;
       containerName?: string | null;
@@ -75,6 +91,45 @@ export async function POST(request: Request) {
     const tenantId = String(body.tenantId || "").trim();
     const action = body.action || "";
     if (!tenantId) throw new Error("缺少 tenantId");
+
+    if (action === "enable") {
+      const status = await enableTenant(tenantId);
+      await logOperation({
+        module: "租户管理",
+        operType: OperType.UPDATE,
+        description: `启用租户 ${tenantId}`,
+        request,
+        costTime: Date.now() - t0,
+      });
+      return NextResponse.json({ status });
+    }
+
+    if (action === "disable") {
+      const r = await disableTenant(tenantId);
+      await logOperation({
+        module: "租户管理",
+        operType: OperType.UPDATE,
+        description: `禁用租户 ${tenantId}${r.stopped ? "（容器已停止）" : ""}`,
+        request,
+        costTime: Date.now() - t0,
+      });
+      return NextResponse.json(r);
+    }
+
+    if (action === "purge") {
+      if (String(body.confirm || "").trim() !== tenantId) {
+        throw new Error("彻底清理需要二次确认：confirm 必须等于租户 id");
+      }
+      const r = await purgeTenant(tenantId);
+      await logOperation({
+        module: "租户管理",
+        operType: OperType.DELETE,
+        description: `彻底清理租户 ${tenantId}：容器 ${r.container}、state ${r.stateRemoved ? "已删除" : "未删除"}`,
+        request,
+        costTime: Date.now() - t0,
+      });
+      return NextResponse.json({ status: "purged", ...r });
+    }
 
     if (action === "rotate-secret") {
       const secret = await rotateTenantSecret(tenantId);

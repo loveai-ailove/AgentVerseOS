@@ -252,18 +252,18 @@ export function TenantAgentManager({ tenant }: { tenant: string }) {
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block text-xs font-medium text-gray-600">头像 URL</label>
+                  <label className="mb-1 block text-xs font-medium text-gray-600">头像（data URI）</label>
                   <input
                     value={settings.identity.avatar}
                     onChange={(e) =>
                       setSettings({ ...settings, identity: { ...settings.identity, avatar: e.target.value } })
                     }
-                    placeholder="http(s) URL / data URI / 相对路径"
+                    placeholder="上传图片或点右侧按钮使用内置 logo；员工端只渲染 data URI"
                     className="w-full rounded-lg border border-gray-200 px-3 py-2 text-sm"
                   />
                   <div className="mt-1.5 flex items-center gap-2">
                       <label className="cursor-pointer rounded-lg bg-indigo-50 px-3 py-1.5 text-xs font-medium text-indigo-600 hover:bg-indigo-100">
-                        {isAll ? "上传图片（共享，≤5MB，适用所有租户）" : "上传图片（≤5MB，存容器 state 卷）"}
+                        {isAll ? "上传图片（共享，≤1.5MB，适用所有租户）" : "上传图片（≤1.5MB，内联为 data URI）"}
                         <input
                           type="file"
                           accept="image/png,image/jpeg,image/webp,image/gif"
@@ -286,8 +286,8 @@ export function TenantAgentManager({ tenant }: { tenant: string }) {
                                 );
                                 setMsg(
                                   isAll
-                                    ? `头像已上传（共享），点右下角「同步到所有租户」下发：${d.url}`
-                                    : `头像已上传，记得点「保存」写入配置：${d.url}`,
+                                    ? "头像已上传（共享），点右下角「同步到所有租户」下发"
+                                    : "头像已上传，记得点「保存」写入配置",
                                 );
                               } catch (err) {
                                 setError((err as Error).message);
@@ -305,7 +305,7 @@ export function TenantAgentManager({ tenant }: { tenant: string }) {
                             identity: { ...settings.identity, avatar: logoAvatar },
                           })
                         }
-                        title={`填入平台内置 AgentVerse logo（${logoAvatar}），保存后员工端智能体卡显示该图标`}
+                        title="填入平台内置 AgentVerse logo（data URI），保存后员工端智能体卡显示该图标"
                         className="rounded-lg bg-gray-100 px-3 py-1.5 text-xs font-medium text-gray-600 hover:bg-gray-200 disabled:opacity-50"
                       >
                         使用 AgentVerse logo

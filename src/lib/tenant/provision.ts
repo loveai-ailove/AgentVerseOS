@@ -58,7 +58,7 @@ import {
   recoverGatewayLock,
   ensureContainerStateWritable,
 } from "./docker";
-import { entryOriginFromEnv } from "./public-origin";
+import { publicPathToDataUri } from "./avatar";
 
 export type TenantRecord = {
   id: string;
@@ -300,15 +300,24 @@ function applyModelSection(
 }
 
 /**
- * 2026-12-02 用户定案：员工端聊天 UI 侧栏智能体卡头像统一用 AgentVerse logo。
- * 值必须能过 gateway 的 identity.avatar 校验（validateIdentityAvatar）：
- * 只允许 agent workspace 内相对路径 / http(s) 绝对 URL / data URI。
- * 写成 "/ui/agentverse-logo.svg" 会被拒（not within the agent workspace，config 校验
- * 失败且整份配置不落盘），所以这里拼用户统一入口（TENANT_PUBLIC_HOST:TENANT_ENTRY_PORT）
- * 的绝对 URL：与 nginx 的 /ui 静态托管、gateway allowedOrigins 同源。
+ * 员工端侧栏智能体卡头像统一用 AgentVerse logo。
+ *
+ * 只能写 data URI：gateway 的 validateIdentityAvatar 虽然也接受 http(s) 绝对 URL，
+ * 但员工端 control-ui 只渲染 data:image/* 与站内 "/" 路径（bundle 内 ap()/Wf），
+ * 绝对 URL 会被丢弃并回落默认表情脸——即「配置改了图标却没变」。
+ * 详见 src/lib/tenant/avatar.ts。
  */
+let logoAvatarCache: string | null | undefined;
+
 export function agentLogoAvatar(): string {
-  return `${entryOriginFromEnv()}/ui/agentverse-logo.svg`;
+  if (logoAvatarCache === undefined) {
+    try {
+      logoAvatarCache = publicPathToDataUri("/ui/agentverse-logo.svg");
+    } catch {
+      logoAvatarCache = null; // 读不到文件时不写 avatar，让 gateway 用默认身份
+    }
+  }
+  return logoAvatarCache ?? "";
 }
 
 function buildOpenclawJson(
@@ -354,6 +363,10 @@ function buildOpenclawJson(
             `http://${publicHost}:${entryPort}`,
             `http://127.0.0.1:${entryPort}`,
           ],
+          // 必须与 nginx 注入的 data-openclaw-control-ui-base-path="/ui" 一致：
+          // agent.identity.get 会把 data URI 转成「同源资源 URL」，官方 control-ui
+          // 只接受带该前缀的路径（裸 /avatar/main 会被 yT()/lT() 丢弃 → 默认黄脸）。
+          basePath: "/ui",
           // 豁免 build mismatch 检查（UI 由 nginx 独立发布，不经容器内 dist）
           root: "/app/dist/control-ui",
         },
@@ -366,7 +379,7 @@ function buildOpenclawJson(
           // 会让 control-ui 显示一个未配置的模型（models list 实测会列出它）
           ...(primaryModel ? { model: { primary: primaryModel } } : {}),
         },
-        entries: { main: { identity: { avatar: agentLogoAvatar() } } },
+        entries: { main: { identity: agentLogoAvatar() ? { avatar: agentLogoAvatar() } : {} } },
       },
       // P1（2026-11-26）：联网搜索/网页抓取出厂默认开；管理端「智能体配置」可按租户关
       tools: {
@@ -661,6 +674,22 @@ server {
     }
     location ~ ^/ui/(?:activity|apps|cloud-workers|config|custodian|dashboard|dashboards|debug|logs|meetings|memory-import|plugin|plugins|portals|skills|systems|templates|terminal|usage|workboard|worktrees)(?:/|$) {
         return 302 /ui/chat;
+    }
+
+    # ---------- control-ui 助手头像资源：/ui/avatar/<agentId>?v=<rev> ----------
+    # 租户 gateway 配了 gateway.controlUi.basePath=/ui，agent.identity.get 返回
+    # /ui/avatar/<id>?v=<rev>；官方前端只接受带 resourceBasePath(/ui) 前缀的同源
+    # 资源路径，并会 fetch 它拿 blob。这里必须精确转给 Next 路由（按 ticket/登录
+    # 会话识别租户后读 identity.avatar），不能落到下面的 index.html 回退，否则
+    # fetch 到的是 HTML，图片解析失败 → 侧栏回落默认黄脸。
+    location ^~ /ui/avatar/ {
+        proxy_pass http://admin_next;
+        proxy_http_version 1.1;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Host $http_host;
+        proxy_set_header X-Forwarded-For $remote_addr;   # 重写而非追加：防 XFF 伪造
+        proxy_set_header Cookie $http_cookie;
     }
 
     # ---------- 官方 UI（SPA）：刷新/直访深路由（如 /ui/chat/main）回退 index.html ----------

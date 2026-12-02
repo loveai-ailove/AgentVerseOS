@@ -43,10 +43,13 @@ export function issueTicket(params: {
   return `${b64url(payload)}.${mac}`;
 }
 
-export function verifyTicket(
-  ticket: string | undefined,
-  expectedTenant: string,
-): { ok: true; userId: number; username: string; tenantId: string } | { ok: false; reason: string } {
+type TicketPayload =
+  | { ok: true; userId: number; username: string; tenantId: string }
+  | { ok: false; reason: string };
+
+/** 只验签 + 查过期，回传 payload 里的 tenantId（不做 expected 比对）。
+ *  用途：/ui/avatar/<id> 这类「不带租户前缀、但需要知道当前会话属于谁」的资源请求。 */
+export function readTicket(ticket: string | undefined): TicketPayload {
   if (!ticket) return { ok: false, reason: "missing" };
   const dot = ticket.lastIndexOf(".");
   if (dot < 0) return { ok: false, reason: "malformed" };
@@ -83,10 +86,19 @@ export function verifyTicket(
   if (Date.now() > exp) {
     return { ok: false, reason: "expired" };
   }
-  if (tenantId !== expectedTenant) {
+  return { ok: true, userId, username, tenantId };
+}
+
+export function verifyTicket(
+  ticket: string | undefined,
+  expectedTenant: string,
+): TicketPayload {
+  const r = readTicket(ticket);
+  if (!r.ok) return r;
+  if (r.tenantId !== expectedTenant) {
     return { ok: false, reason: "tenant mismatch" };
   }
-  return { ok: true, userId, username, tenantId };
+  return r;
 }
 
 export const TICKET_COOKIE_NAME = "oc_ticket";

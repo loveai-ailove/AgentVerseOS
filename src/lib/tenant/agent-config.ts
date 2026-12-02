@@ -34,7 +34,7 @@ import {
   type ConfigRestartMode,
 } from "./ops";
 import { getToolPolicy } from "./tool-catalog";
-import { entryOriginFromEnv } from "./public-origin";
+import { normalizeAvatarValue } from "./avatar";
 
 const log = (...a: unknown[]) => console.log("[agent-config]", ...a);
 
@@ -174,12 +174,9 @@ export async function saveAgentSettings(
     for (const k of ["name", "emoji", "theme", "avatar"] as const) {
       let v = input.identity[k];
       if (v === undefined) continue;
-      // 头像：gateway 只接受 workspace 内相对路径 / http(s) URL / data URI
-      // （validateIdentityAvatar），站内路径如 "/ui/agentverse-logo.svg" 会让整份配置
-      // 校验失败、内容不落盘。这里把以 "/" 开头的值补成用户入口绝对 URL。
-      if (k === "avatar" && typeof v === "string" && v.startsWith("/") && !v.startsWith("//")) {
-        v = `${entryOriginFromEnv()}${v}`;
-      }
+      // 头像必须归一成 data URI：员工端 control-ui 只渲染 data:image/* 与站内 "/" 路径，
+      // http(s) 绝对 URL 会被丢弃并回落默认表情脸（即「配置改了图标却没变」）。
+      if (k === "avatar" && typeof v === "string") v = normalizeAvatarValue(v);
       if (v) id[k] = v;
       else delete id[k];
     }

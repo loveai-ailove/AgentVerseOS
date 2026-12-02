@@ -91,9 +91,12 @@
  *   B) 会话菜单裁剪：data-value 命中（普通项 id=kind，子菜单项 id="submenu:<view>"，
  *      部署 bundle session-menu-view/menu-runtime 已验证，语言无关）；
  *      跨会话消息传递块为 content 项无 data-value → 按 .session-menu__communication 隐藏。
- *   C) 删除项提级（v11.1 修复）：官方菜单 单选态 delete 在「高级」子菜单（嵌套 overlay，trigger
- *      data-value="submenu:advanced"）；多选态才在顶层。顶层「高级」之后注入同款「删除…」项
- *      （克隆 trigger 结构、去 chevron、前置垃圾桶图标、data-variant=danger）。
+ *   C) 删除项提级（v16 定稿）：官方菜单 单选态 delete 在「高级」子菜单（嵌套 overlay，trigger
+ *      data-value="submenu:advanced"）；多选态才在顶层。v16 直接把官方 delete 【节点】
+ *      移动到根层「高级」之后（原位置不再有该项），节点与其 Solid 处理器一并保留。
+ *      ⚠ v11.1~v15 曾是「克隆顶层项 + 脚本代点官方项」——cloneNode 不复制处理器，
+ *      只能由 JS 再去 click 官方节点，而那一刻菜单常已重建（节点脱离文档）→ 点击无效、
+ *      无确认框也无 sessions.delete 请求（用户 2026-12-02 实测）。移动原生节点可根治。
  *      ⚠ 关键事实（2026-11-27 对照 rA 渲染器源码复核）：嵌套子菜单 surface 是根面板的 DOM
  *      后代，且其内容（fork/复制详情/消息传递/delete）在根菜单打开时【立即渲染】（嵌套 rA 继承
  *      根 lazy=false，并非"lazy 首开才建"）→ 任何 panel.querySelector('[data-value="delete"]')
@@ -101,10 +104,10 @@
  *      同时注入被 !del/守卫挡死 → 删除项整个消失（用户 2026-11-27 反馈）。
  *      v11.1：根层作用域判定（closest(".oc-overlay")===panel）——嵌套官方 delete 隐藏去重，
  *      多选态判断/注入守卫只看根层 delete。
- *      点击链（v11.1 简化）：advanced 子菜单内官方 delete 恒在 DOM，display:none 时程序化
- *      click 仍生效（Solid onClick）→ 直接 click 官方 handler → 官方确认框 → sessions.delete；
- *      找不到才 fallback：advBtn.click() 驱动官方子菜单打开 + 轮询；仍无果 → surface 派发
- *      keydown "d"（官方 handleKeydown 链）。多选态不注入（根层已有官方 delete）。
+ *      点击链（v16）：用户直接点被提升的官方节点 → runAction('delete') → actionDisabled →
+ *      官方确认框 → sessions.delete。不再有代点/重试/keydown 兜底。官方判定不可删时
+ *      runAction 静默 return（data-disabled=true）→ 本层置灰 + toast 说明。
+ *      多选态不移动（根层已有官方 delete）。
  *      不直接调 gateway API：确认框/延迟删除/回滚都走官方 onAction 链，避免行为分叉。
  *   F) v11.1 补裁（用户 2026-11-27 反馈）：「移至分组…」（根层 submenu:group 入口，其内
  *      move-to-group:<name> 与 new-group 的 radio 项在嵌套 surface，入口隐藏即不可达）
@@ -869,14 +872,6 @@
     el.style.display = "none";
   }
 
-  var TRASH_SVG =
-    '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
-    '<path d="M3 6h18"></path>' +
-    '<path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"></path>' +
-    '<path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>' +
-    '<line x1="10" x2="10" y1="11" y2="17"></line>' +
-    '<line x1="14" x2="14" y1="11" y2="17"></line></svg>';
-
   // 部署 bundle 结构（2026.11.5 实测 + rA 渲染器源码 2026-11-27 复核）：
   //   根面板 = div.oc-overlay.oc-menu.session-menu__panel[popover][role=menu]
   //   "高级"行 = 嵌套 rA 的 trigger 按钮（data-value="submenu:advanced"，普通 onClick，
@@ -910,30 +905,108 @@
     return null;
   }
 
-  // v15(2026-12-02 用户反馈「点删除没反应」)：官方删除链路 = 菜单项 onClick →
-  // session-menu controller runAction('delete') → actionDisabled('delete') 判
-  // !deleteAllowed → 弹应用内确认框（sessionsView.deleteSessionConfirm）→ 确认后
-  // 才发 sessions.delete RPC。disable 时 runAction 直接静默 return（无框、无 RPC），
-  // 而 v11.1 注入项是克隆「高级」触发器，自身不反映该状态 → 用户侧表现为「点了没反应」。
-  // 官方 delete 被 disable 的常见原因：主会话（kind/key 为 main/global）、会话仍有
-  // 活跃 run（hasActiveRun）或正在归档。这里把状态读出来，用于同步注入项与点击提示。
-  function deleteBlockedReason(el) {
-    if (!el) return "会话菜单尚未就绪，请稍后重试";
-    var off = el.hasAttribute("disabled") ||
-      el.getAttribute("aria-disabled") === "true" ||
-      el.getAttribute("data-disabled") === "true" ||
-      /(^|\s)(oc-menu-item--disabled|is-disabled)(\s|$)/.test(el.className || "");
-    if (!off) return "";
-    var t = String(el.getAttribute("title") || "").trim();
-    return t || "该会话当前不可删除（主会话，或仍在运行中）";
+  // v16(2026-12-02 用户实测原版「高级 → 删除」可正常弹确认框并删除成功)：
+  // v15 的「克隆顶层项 + 脚本代点官方项」不可靠 —— cloneNode 不复制 Solid 挂的处理器，
+  // 只能由 JS 再去 click 官方节点；点击那一刻菜单/子菜单往往已被重建，click 落在
+  // 已脱离文档的节点上 → 无确认框、无 sessions.delete 请求（即「删除操作未能触发」）。
+  // 改为直接【移动官方 delete 节点】到根层「高级」之后：节点与其原生处理器都保留，
+  // 用户点击即走官方链路（runAction → actionDisabled → 确认框 → sessions.delete），
+  // 不再由脚本代点。官方子菜单内容在根菜单打开时就已渲染且是根面板的 DOM 后代，
+  // 因此无需先展开「高级」。
+  function promoteOfficialDelete(panel) {
+    var adv = rootLevelItem(panel, '[data-value="submenu:advanced"]');
+    if (!adv) return; // compact 态 / 多选态：根层无「高级」入口
+    var del = nestedOfficialDelete(panel);
+    if (!del) {
+      var done = rootLevelItem(panel, "[data-portal-delete-item]");
+      if (done) syncPromotedDeleteState(done); // 已提升，幂等返回
+      return;
+    }
+    // 官方重建过列表 → 根层旧节点的闭包指向旧会话，必须丢弃后用新节点
+    var stale = rootLevelItem(panel, "[data-portal-delete-item]");
+    if (stale) stale.remove();
+    del.setAttribute("data-portal-delete-item", "1");
+    // 兼容 v15 的隐藏标记（当时是「子菜单项隐藏」，移动后必须可见）
+    if (del.getAttribute("data-portal-features")) {
+      del.removeAttribute("data-portal-features");
+      del.style.display = "";
+    }
+    if (del.previousElementSibling !== adv) adv.insertAdjacentElement("afterend", del);
+    if (!del.getAttribute("data-portal-diag-moved")) {
+      del.setAttribute("data-portal-diag-moved", "1");
+      portalDiag("v16|move|state=" + (panel.getAttribute("data-state") || "-") +
+        "|root=" + (del.closest(".oc-overlay") === panel ? 1 : 0));
+    }
+    bindPromotedDeleteHint(del);
+    syncPromotedDeleteState(del);
   }
 
-  function deleteClickable(el) {
-    return !!el && !deleteBlockedReason(el);
+  // 官方把禁用态渲染成 data-disabled（menu-runtime 实测）→ 置灰 + 悬停说明；
+  // 但【不能】写 aria-disabled/disabled：官方菜单样式会据此改 pointer-events，项就点不动了。
+  function syncPromotedDeleteState(del) {
+    var off = del.getAttribute("data-disabled") === "true" ||
+      del.getAttribute("aria-disabled") === "true";
+    if (off) {
+      del.setAttribute("title", "该会话当前不可删除（主会话或仍在运行中）");
+      del.style.opacity = "0.5";
+    } else {
+      del.setAttribute("title", "删除该会话及其对话记录");
+      del.style.opacity = "";
+    }
   }
 
-  function officialDeleteItem(panel) {
-    return nestedOfficialDelete(panel) || rootLevelItem(panel, '[data-value="delete"]');
+  // 不可删时官方 runAction 静默 return（无框无请求）→ 补一条可见提示；
+  // 不拦截事件，官方处理器照常执行。
+  function bindPromotedDeleteHint(del) {
+    if (del.getAttribute("data-portal-delete-hint")) return;
+    del.setAttribute("data-portal-delete-hint", "1");
+    del.addEventListener("click", function () {
+      // 二次点击（本函数自己代点的）→ 直接交给官方委托处理器，避免递归
+      if (del.getAttribute("data-portal-firing")) return;
+      var disabled = del.getAttribute("data-disabled");
+      portalDiag("v17|click|disabled=" + (disabled || "-") +
+        "|conn=" + (del.isConnected ? 1 : 0) +
+        "|root=" + (del.closest(".oc-overlay") && del.closest(".oc-overlay").getAttribute("data-state") || "-"));
+      if (disabled === "true" || del.getAttribute("aria-disabled") === "true") {
+        portalToast("该会话当前不可删除（主会话或仍在运行中）");
+        return;
+      }
+      // 官方删除项绑定的是「高级」子菜单那套菜单 machine：子菜单未展开时 machine 停着，
+      // 点击只会 send 到停了的状态 → 不弹确认框（2026-12-02 多轮日志实证：v16 移动节点、
+      // v16 keydown 都无效）。官方原版路径有效 → 先程序化打开「高级」子菜单把 machine
+      // 唤醒，再重新点官方删除项（此时 send 才会被处理）。
+      var panel = del.closest(".oc-overlay");
+      var adv = panel && rootLevelItem(panel, '[data-value="submenu:advanced"]');
+      if (!adv) {
+        portalDiag("v17|no-adv");
+        portalToast("未找到「高级」菜单，请刷新页面（Ctrl+F5）后重试");
+        return;
+      }
+      del.setAttribute("data-portal-firing", "1");
+      window.setTimeout(function () { del.removeAttribute("data-portal-firing"); }, 1500);
+      var before = dialogCount();
+      try { adv.click(); } catch (err) {}
+      window.setTimeout(function () {
+        if (dialogCount() > before) { portalDiag("v17|dlg-adv"); return; }
+        try { del.click(); } catch (err) {}
+        window.setTimeout(function () {
+          portalDiag("v17|retry|dlg=" + (dialogCount() > before ? 1 : 0) +
+            "|conn=" + (del.isConnected ? 1 : 0) +
+            "|panel=" + (panel && panel.isConnected ? (panel.getAttribute("data-state") || "?") : "gone"));
+        }, 600);
+      }, 260);
+    });
+  }
+
+  // 临时诊断（v16 验证期，确认后删除）：直接打统一入口 nginx access log，不走后端接口。
+  function portalDiag(tag) {
+    try { fetch("/api/__portal_diag?d=" + encodeURIComponent(tag), { keepalive: true }).catch(function () {}); } catch (err) {}
+  }
+
+  function dialogCount() {
+    try {
+      return document.querySelectorAll("openclaw-modal-dialog,.openclaw-modal-dialog,.oc-modal-dialog,[role=dialog]").length;
+    } catch (err) { return 0; }
   }
 
   // 轻量 toast：删除链路的任何失败都必须让用户看得见（v15 之前是完全静默）。
@@ -954,169 +1027,6 @@
     el.style.opacity = "1";
     window.clearTimeout(toastTimer);
     toastTimer = window.setTimeout(function () { el.style.opacity = "0"; }, 4500);
-  }
-
-  // 一次性排查通道：命中统一入口 nginx 的 access log（/api/__portal_diag?...），
-  // 不依赖任何后端接口。确认删除链路稳定后删除本段与调用点。
-  var PORTAL_DIAG = true;
-  function portalDiag(tag, detail) {
-    if (!PORTAL_DIAG) return;
-    try {
-      fetch("/api/__portal_diag?d=" + encodeURIComponent(tag + "|" + (detail || "")), { keepalive: true })
-        .catch(function () {});
-    } catch (err) {}
-  }
-
-  // 官方确认框是应用内 dialog（部署 bundle：confirm-dialog-view 渲染 <openclaw-modal-dialog>，
-  // 并派发 modal-cancel）。用它判定删除流程是否真的被驱动起来：点击后没有新增 dialog
-  // 就说明官方 handler 没响应（而不是「点了没反应」）。
-  function dialogCount() {
-    try {
-      return document.querySelectorAll(
-        "openclaw-modal-dialog,.openclaw-modal-dialog,.oc-modal-dialog,[role=dialog],[role=alertdialog]"
-      ).length;
-    } catch (err) { return 0; }
-  }
-
-  // 面板可能因 Solid 重渲染被整体替换（打开「高级」子菜单时就会发生）→ 用实时节点，
-  // 否则后续 del.click()/轮询都落在 detached 节点上，表现为「点了完全无反应」。
-  function livePanel(panel) {
-    if (panel && panel.isConnected) return panel;
-    return document.querySelector(".session-menu__panel, .chat-header-session-menu__panel") || panel;
-  }
-
-  function triggerOfficialDelete(panel, del) {
-    var before = dialogCount();
-    try { del.click(); } catch (err) { portalDiag("click-throw", String(err)); }
-    // 官方 handler 会同步打开确认框；拿不到就用新的活节点重试，仍无则用菜单 keydown 兜底，
-    // 最后仍未弹出就明确告知用户（v15 之前整条链路是静默失败的）。
-    window.setTimeout(function () {
-      if (dialogCount() > before) { portalDiag("dialog-open", ""); return; }
-      var p = livePanel(panel);
-      var retry = officialDeleteItem(p);
-      if (deleteClickable(retry)) { try { retry.click(); } catch (err2) {} }
-      window.setTimeout(function () {
-        if (dialogCount() > before) { portalDiag("dialog-open-retry", ""); return; }
-        // session-menu controller 的 handleKeydown："d" → delete（同样走 actionDisabled 校验）
-        try {
-          p.dispatchEvent(new KeyboardEvent("keydown", { key: "d", bubbles: true, cancelable: true }));
-        } catch (err3) {}
-        window.setTimeout(function () {
-          if (dialogCount() > before) { portalDiag("dialog-open-key", ""); return; }
-          portalDiag("no-dialog", del && del.isConnected ? "connected" : "detached");
-          portalToast("删除操作未能触发，请刷新页面（Ctrl+F5）后重试");
-        }, 420);
-      }, 420);
-    }, 260);
-  }
-
-  function chainOfficialDelete(panel, advBtn) {
-    // 1) 主路径：官方 delete 命中即按其真实状态区分「可点」与「不可点」
-    var del = officialDeleteItem(panel);
-    if (del) {
-      var reason = deleteBlockedReason(del);
-      portalDiag("item", reason ? "disabled:" + reason : "enabled");
-      if (reason) { portalToast("无法删除：" + reason); return; }
-      triggerOfficialDelete(panel, del);
-      return;
-    }
-    // 2) 官方 delete 尚未渲染（官方子菜单 lazy 首开才建）→ 驱动「高级」子菜单后轮询
-    portalDiag("item", "missing");
-    if (advBtn && advBtn.isConnected) advBtn.click();
-    var tries = 0;
-    function poll() {
-      tries += 1;
-      var p2 = livePanel(panel);
-      var d = officialDeleteItem(p2);
-      if (d) {
-        var r = deleteBlockedReason(d);
-        portalDiag("poll-item", r ? "disabled:" + r : "enabled");
-        if (r) { portalToast("无法删除：" + r); return; }
-        triggerOfficialDelete(p2, d);
-        return;
-      }
-      if (tries < 40) { requestAnimationFrame(poll); return; }
-      portalDiag("no-item", "");
-      portalToast("未找到删除入口，请刷新页面（Ctrl+F5）后重试");
-    }
-    requestAnimationFrame(poll);
-  }
-
-  // 注入项与官方 delete 状态同步：官方不可删时置灰 + 原因 title（悬停可见）。
-  // 注意不能挂 aria-disabled / disabled：官方菜单样式对 [aria-disabled=true] 会改
-  // pointer-events，项就点不动了 → 用户又回到「点了没反应」。置灰只用内联 opacity，
-  // 点击仍会触发 chain，由 toast 告知具体原因。
-  function syncDeleteItemState(panel) {
-    var item = panel.querySelector("[data-portal-delete-item]");
-    if (!item) return;
-    var del = officialDeleteItem(panel);
-    if (!del) return; // 官方 delete 还没渲染（子菜单 lazy）→ 状态未知，保持原样
-    var reason = deleteBlockedReason(del);
-    if (reason) {
-      item.setAttribute("data-portal-delete-blocked", "true");
-      item.setAttribute("title", reason);
-      item.style.opacity = "0.45";
-    } else {
-      item.removeAttribute("data-portal-delete-blocked");
-      item.setAttribute("title", "删除该会话及其对话记录");
-      item.style.opacity = "";
-    }
-  }
-
-  function injectTopLevelDelete(panel) {
-    var advBtn = rootLevelItem(panel, '[data-value="submenu:advanced"]');
-    if (!advBtn) return;
-    if (rootLevelItem(panel, '[data-value="delete"]')) return; // 多选态：根层已有官方 delete
-    if (panel.querySelector("[data-portal-delete-item]")) return;
-    var clone = advBtn.cloneNode(true);
-    // 清掉克隆自 trigger 的状态/身份属性：id 重复会破坏 aria-controls 与 menu-runtime getById，
-    // data-menu-item 重复会让 ys() 查询命中错元素
-    ["data-portal-features", "id", "data-menu-item", "aria-pressed", "aria-expanded",
-     "aria-haspopup", "aria-controls", "aria-label", "data-state", "data-side",
-     "data-placement", "tabindex"].forEach(function (a) { clone.removeAttribute(a); });
-    clone.style.cssText = "";
-    clone.setAttribute("data-portal-delete-item", "true");
-    clone.setAttribute("data-value", "portal:delete-session");
-    clone.setAttribute("data-variant", "danger"); // 危险色（CSS .oc-menu-item[data-variant=danger]）
-    clone.setAttribute("aria-label", "删除会话…");
-    if (clone.classList) {
-      clone.classList.add("session-menu__item--destructive");
-      clone.classList.remove("session-menu__advanced", "oc-menu-item--submenu");
-    }
-    // trigger 尾部是子菜单 chevron（.oc-menu-item__submenu-icon），删除项不需要 → 移除
-    var chev = clone.querySelector(".oc-menu-item__submenu-icon");
-    if (chev) chev.remove();
-    var details = clone.querySelector(".oc-menu-item__details");
-    if (details) details.remove();
-    var txt = clone.querySelector(".session-menu__text") || clone.querySelector(".oc-menu-item__label");
-    if (txt) {
-      txt.textContent = "删除…";
-      if (txt.classList) txt.classList.add("session-menu__text");
-    } else {
-      clone.textContent = "删除…";
-    }
-    // trigger 通常无 icon 槽（settings 图标不渲染在 trigger 上）→ 直接前置垃圾桶图标
-    var iconWrap = clone.querySelector(".session-menu__icon") || clone.querySelector(".oc-menu-item__icon");
-    if (iconWrap) {
-      var svg = iconWrap.querySelector("svg");
-      if (svg) svg.outerHTML = TRASH_SVG;
-      else iconWrap.innerHTML = TRASH_SVG;
-    } else {
-      var wrap = document.createElement("span");
-      wrap.className = "session-menu__icon oc-menu-item__icon";
-      wrap.setAttribute("aria-hidden", "true");
-      wrap.innerHTML = TRASH_SVG;
-      clone.insertBefore(wrap, clone.firstChild);
-    }
-    clone.addEventListener("click", function (ev) {
-      ev.preventDefault();
-      if (ev.stopPropagation) ev.stopPropagation();
-      // 每次点击重新解析（Solid 重建菜单时，注入时闭包里的 panel / trigger 引用会过期）
-      var p = livePanel(panel);
-      var adv = rootLevelItem(p, '[data-value="submenu:advanced"]') || advBtn;
-      chainOfficialDelete(p, adv);
-    });
-    advBtn.insertAdjacentElement("afterend", clone);
   }
 
   function cleanSessionSeparators(panel) {
@@ -1140,20 +1050,14 @@
   function applySessionMenuTrim() {
     // v11.1：同时覆盖侧栏会话菜单与聊天头 ⋯ 菜单（两者用同一套 view factory，
     // 根层项相同：advanced trigger + 嵌套子菜单；聊天头为 lazy 渲染，打开时
-    // observer 自动补 trim。多选态/compact 态无 submenu:advanced trigger → 注入自动跳过）
+    // observer 自动补 trim。多选态/compact 态无 submenu:advanced trigger → 提升自动跳过）
     var panels = document.querySelectorAll(".session-menu__panel, .chat-header-session-menu__panel");
     for (var i = 0; i < panels.length; i++) {
       var panel = panels[i];
       var comm = panel.querySelector(".session-menu__communication");
       if (comm) hideEl(comm, "session-comm");
-      // advanced 子菜单内官方 delete：隐藏（顶层已提供「删除…」，避免双入口）
-      var nd = nestedOfficialDelete(panel);
-      if (nd) hideEl(nd, "session-delete-moved");
-      // 多选态根层已有官方 delete → 不注入；单选态 → 注入顶层「删除…」（在「高级」之后）
-      if (!rootLevelItem(panel, '[data-value="delete"]')) {
-        injectTopLevelDelete(panel);
-      }
-      syncDeleteItemState(panel);
+      // 官方 delete：从「高级」子菜单提升到根层（移动原节点，保留其原生处理器）
+      promoteOfficialDelete(panel);
       cleanSessionSeparators(panel);
     }
   }
