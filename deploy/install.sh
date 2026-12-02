@@ -27,7 +27,9 @@ APP_DIR="$(cd "${1:-.}" && pwd)"
 HOME_DIR="$APP_DIR"                  # 部署根目录（AGENTPORTAL_HOME 默认值）= 应用目录自身
 DEPLOY_DIR="$APP_DIR/deploy"
 ADMIN_PORT="${ADMIN_PORT:-3001}"
-RUN_USER="${RUN_USER:-agentportal}"
+# 运行用户：留空则自动选择（优先复用系统里已存在的 uid=1000 用户，与容器内 node 对齐），
+# 也可显式 RUN_USER=<账号> 覆盖。
+RUN_USER="${RUN_USER:-}"
 
 log()  { echo "==> $*"; }
 warn() { echo "警告：$*" >&2; }
@@ -230,20 +232,42 @@ fi
 
 # ---------- 7. 运行用户（root） ----------
 if [ "$IS_ROOT" = "1" ]; then
-  if ! id "$RUN_USER" >/dev/null 2>&1; then
-    # OpenClaw 镜像内进程以 node(uid/gid 1000) 运行，bind-mount 的 state 卷需同 uid 才可写；
-    # 若建成系统用户（如 uid 998），容器写不了 state → gateway 永远不 ready → 开通报
-    # health check timeout(180s)。优先建 uid/gid=1000（与镜像对齐）；1000 被占则退回
-    # 系统 uid，由 provision 的 ACL 给容器用户放权。
-    if ! getent passwd 1000 >/dev/null 2>&1 && ! getent group 1000 >/dev/null 2>&1; then
-      groupadd -g 1000 "$RUN_USER" \
-        && useradd -u 1000 -g 1000 -m -s /usr/sbin/nologin "$RUN_USER"
-      log "创建运行用户 $RUN_USER（uid/gid 1000，与容器内 node 对齐）"
+  NODE_UID=1000
+  # 目标：运行用户 uid/gid=1000，与 OpenClaw 容器内 node 对齐。state 目录由宿主写入、
+  # 容器读取；只有两者 uid 一致，即便 openclaw.json 被收紧为 600 也能互相读写。
+  # 跨 uid 只能依赖 ACL，而 600 会把 ACL 的 mask 清成 --- 使其失效 → gateway 永远
+  # 不 ready（health check timeout）。选择规则（优先级从高到低）：
+  #   1) 显式 RUN_USER=<账号>；
+  #   2) 复用系统里已存在的 uid=1000 用户（如目标机运维账号 gzwyy16、开发机 ming）；
+  #   3) 都没有 → 创建 agentportal 并强制 uid/gid=1000；
+  #   4) 1000 被占用 → 退回系统 uid，由 provision 的 ACL 兜底。
+  if [ -z "$RUN_USER" ]; then
+    EXIST_1000="$(getent passwd "$NODE_UID" | cut -d: -f1 || true)"
+    if [ -n "$EXIST_1000" ]; then
+      RUN_USER="$EXIST_1000"
+      log "自动复用已存在的 uid $NODE_UID 用户作为运行用户：$RUN_USER（与容器内 node 对齐）"
     else
-      warn "uid/gid 1000 已被占用，$RUN_USER 退回系统 uid；租户 state 由 ACL 授权给容器内 node"
+      RUN_USER="agentportal"
+    fi
+  fi
+  if ! id "$RUN_USER" >/dev/null 2>&1; then
+    if ! getent passwd "$NODE_UID" >/dev/null 2>&1 && ! getent group "$NODE_UID" >/dev/null 2>&1; then
+      groupadd -g "$NODE_UID" "$RUN_USER" \
+        && useradd -u "$NODE_UID" -g "$NODE_UID" -m -s /usr/sbin/nologin "$RUN_USER"
+      log "创建运行用户 $RUN_USER（uid/gid $NODE_UID，与容器内 node 对齐）"
+    else
+      warn "uid/gid $NODE_UID 已被占用，$RUN_USER 退回系统 uid；租户 state 将依赖 ACL 授权给容器内 node"
       useradd -r -m -s /usr/sbin/nologin "$RUN_USER"
       log "创建运行用户 $RUN_USER"
     fi
+  fi
+  # 校验 uid：不一致时容器读写 state 只能靠 ACL，而 openclaw 会把配置收紧为 600，
+  # ACL mask 可能失效 → gateway 起不来。这里明确告警并给出修复指引。
+  RUN_UID="$(id -u "$RUN_USER")"
+  if [ "$RUN_UID" != "$NODE_UID" ]; then
+    warn "运行用户 $RUN_USER 的 uid=$RUN_UID ≠ $NODE_UID：容器读写 state 将依赖 ACL；"
+    warn "openclaw 会把配置收紧为 600，ACL mask 可能失效导致 gateway 起不来。"
+    warn "建议改用 uid=$NODE_UID 的账号重装（如运维账号）：sudo RUN_USER=<账号> bash deploy/install.sh"
   fi
   usermod -aG docker "$RUN_USER"
   # systemd 以 $RUN_USER 启动 next，node 必须对该用户可执行；
