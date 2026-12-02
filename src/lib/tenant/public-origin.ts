@@ -15,11 +15,26 @@
 export function userEntryOrigin(request: Request): string {
   const cfgHost = (process.env.TENANT_PUBLIC_HOST ?? "").trim();
   const cfgPort = (process.env.TENANT_ENTRY_PORT ?? "8890").trim() || "8890";
-  if (cfgHost && cfgHost !== "127.0.0.1" && cfgHost !== "localhost") {
-    return `http://${cfgHost}:${cfgPort}`;
-  }
-  const forwardedHost = request.headers.get("x-forwarded-host");
-  const host = forwardedHost ?? request.headers.get("host") ?? `localhost:${cfgPort}`;
   const proto = request.headers.get("x-forwarded-proto") ?? "http";
-  return `${proto}://${host}`;
+
+  // 1) 配置了对外 host（非回环）→ 直接用配置的用户入口
+  if (cfgHost && cfgHost !== "127.0.0.1" && cfgHost !== "localhost") {
+    return `${proto}://${cfgHost}:${cfgPort}`;
+  }
+
+  // 2) 未配置：只取请求 host 的 hostname，端口强制归一到用户入口端口。
+  //    关键：管理端(3001)与用户入口(8890)通常同 host 不同 port；若从 3001 发起时沿用
+  //    请求端口，会拼出 3001/ui → Next 404。这里保留 hostname、换成 cfgPort 即可。
+  const forwardedHost = request.headers.get("x-forwarded-host");
+  const rawHost = forwardedHost ?? request.headers.get("host") ?? "";
+  let hostname = "";
+  if (rawHost) {
+    try {
+      hostname = new URL(`${proto}://${rawHost}`).hostname;
+    } catch {
+      hostname = rawHost.split(":")[0];
+    }
+  }
+  if (!hostname) return `${proto}://localhost:${cfgPort}`;
+  return `${proto}://${hostname}:${cfgPort}`;
 }
