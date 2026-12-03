@@ -172,8 +172,8 @@ export function TenantToolsPanel({
         });
         setMsg(`已保存：${d.status}`);
       } else {
-        // 「所有租户」= 模板修改模式：写模板 tools.* 段（新版本，不碰容器）
-        const d = await adminFetch<{ status: string; template?: { version: number } }>(
+        // 「所有租户」= 模板修改模式：写模板 tools.* 段（覆盖保存，不碰容器）
+        const d = await adminFetch<{ status: string; template?: { name: string } }>(
           "/api/admin/tenants/agents",
           {
             body: {
@@ -184,7 +184,7 @@ export function TenantToolsPanel({
         );
         setMsg(
           d.template
-            ? `已保存为统一模板 v${d.template.version}（未下发，请到「配置同步」页执行同步）`
+            ? `已保存到模板 ${d.template.name}（未下发，请到「配置同步」页执行同步）`
             : `已保存：${d.status}`,
         );
       }

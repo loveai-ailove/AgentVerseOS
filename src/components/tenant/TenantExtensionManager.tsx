@@ -384,11 +384,11 @@ export function TenantExtensionManager({ tenant }: { tenant: string }) {
     );
   };
 
-  // 「所有租户」模式：开关图写入出厂模板（新版本，不碰容器）
+  // 「所有租户」模式：开关图写入出厂模板（覆盖保存，不碰容器）
   const savePolicy = async () => {
     if (
       !confirm(
-        `将把${kind === "plugins" ? "插件" : "技能"}开关（${Object.keys(policyMap).length} 项）保存为统一模板新版本？\n保存后到「配置同步」页下发到全部租户。`,
+        `将把${kind === "plugins" ? "插件" : "技能"}开关（${Object.keys(policyMap).length} 项）保存并覆盖统一模板？\n保存后到「配置同步」页下发到全部租户。`,
       )
     )
       return;
@@ -396,14 +396,14 @@ export function TenantExtensionManager({ tenant }: { tenant: string }) {
     setError("");
     setMsg("");
     try {
-      const d = await adminFetch<{ status: string; template?: { version: number } }>(
+      const d = await adminFetch<{ status: string; template?: { name: string } }>(
         "/api/admin/tenants/extensions",
         { body: { tenant: ALL_TENANTS, kind: kind === "skills" ? "skills" : "plugins", entries: policyMap } },
       );
       setPolicyDirty(false);
       setMsg(
         d.template
-          ? `已保存为统一模板 v${d.template.version}（未下发，请到「配置同步」页执行同步）`
+          ? `已保存到模板 ${d.template.name}（未下发，请到「配置同步」页执行同步）`
           : `已保存：${d.status}`,
       );
     } catch (e) {
@@ -983,7 +983,7 @@ export function TenantExtensionManager({ tenant }: { tenant: string }) {
 
       {isAll && kind !== "tools" && (
         <div className="rounded-xl border border-blue-100 bg-blue-50/60 px-4 py-2.5 text-xs text-blue-800">
-          「所有租户」= 模板修改模式：开关状态读自统一模板，变更先记录在本地，点「保存为统一模板」写入出厂模板新版本（不碰容器），
+          「所有租户」= 模板修改模式：开关状态读自统一模板，变更先记录在本地，点「保存为统一模板」覆盖写入出厂模板（不碰容器），
           到「配置同步」页统一下发到全部 {tenants.length} 个租户。「标准清单」页管「该装哪些插件/技能」：运行中租户立即装，休眠租户下次启动补装。
         </div>
       )}
@@ -1663,7 +1663,7 @@ export function TenantExtensionManager({ tenant }: { tenant: string }) {
 
       <p className="text-xs text-gray-400">
         {isAll
-          ? "开关写入出厂模板的 plugins.entries / skills.entries；保存为模板新版本后到「配置同步」页统一下发。"
+          ? "开关写入出厂模板的 plugins.entries / skills.entries；覆盖保存模板后到「配置同步」页统一下发。"
           : `开关/配置写入租户 openclaw.json 的 plugins.entries / skills.entries（留 .pre-edit 备份）；「全部应用」串行下发到所有租户；
         广场安装走 ClawHub（容器内需在线）；${kindLabel === "插件" ? "插件安装/卸载后自动重启容器" : "技能卸载 = 删除容器内技能目录（不可恢复）"}。`}
       </p>

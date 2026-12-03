@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 /**
  * 部署包 seed（2026-12-03 二期）：导入 assets/deployment/template.json + packages.json。
- * 幂等可重复执行：模板与同名最新版做键序无关的内容比对，一致则跳过；清单按 kind+spec 查重跳过。
+ * 幂等可重复执行：模板已存在且内容一致则跳过；已存在但内容不同也跳过并提示
+ * （不覆盖已有配置，需更新请在管理端「导入 JSON」）；清单按 kind+spec 查重跳过。
  *
  * 新服务器「两步部署」：install.sh 装完系统后跑本脚本写入模板与标准清单（并设活跃模板），
  * 再到管理端「配置同步 → 同步全部租户」+「标准清单 → 勾选下发」完成安装（容器需通网）。
@@ -87,7 +88,7 @@ function detectSource(kind, spec) {
   return "clawhub";
 }
 
-/** 模板导入：与同名最新版内容比对（一致跳过）→ 版本线内 max+1 → 设活跃指针 */
+/** 模板导入：不存在则写入；已存在内容一致跳过，不一致也跳过（不覆盖已有配置）→ 设活跃指针 */
 function seedTemplate() {
   const f = path.join(dir, "template.json");
   if (!fs.existsSync(f)) {
@@ -103,18 +104,21 @@ function seedTemplate() {
   }
   const filesJson = JSON.stringify(files);
   const hash = stableHash(files);
-  // 幂等：内容比对为准（历史行的 files_hash 可能是旧键序算法产物，不可靠）
-  const latestRaw = mysql(`SELECT files FROM agent_template WHERE name=${sqlEscape(name)} ORDER BY version DESC LIMIT 1;`).trim();
-  if (latestRaw && latestRaw !== "NULL" && stableJson(JSON.parse(latestRaw)) === stableJson(files)) {
-    console.log(`模板 ${name} 最新版内容与部署包一致（hash=${hash.slice(0, 8)}），跳过导入`);
+  // 幂等：内容比对为准（键序无关）；已有模板不被 seed 覆盖，更新走管理端导入
+  const existingRaw = mysql(`SELECT files FROM agent_template WHERE name=${sqlEscape(name)};`).trim();
+  if (existingRaw && existingRaw !== "NULL") {
+    if (stableJson(JSON.parse(existingRaw)) === stableJson(files)) {
+      console.log(`模板 ${name} 内容与部署包一致（hash=${hash.slice(0, 8)}），跳过导入`);
+    } else {
+      console.warn(`模板 ${name} 已存在且内容与部署包不同，跳过（不覆盖已有配置；如需更新请在管理端「导入 JSON」）`);
+    }
   } else {
-    const ver = queryNum(`SELECT COALESCE(MAX(version),0) FROM agent_template WHERE name=${sqlEscape(name)};`) + 1;
     const note = typeof j.note === "string" && j.note.trim() ? j.note.trim().slice(0, 200) : "部署包导入（seed-deployment）";
     mysql(
-      `INSERT INTO agent_template (name, version, files, files_hash, note, created_by) VALUES ` +
-      `(${sqlEscape(name)}, ${ver}, ${sqlEscape(filesJson)}, ${sqlEscape(hash)}, ${sqlEscape(note)}, 'seed');\n`,
+      `INSERT INTO agent_template (name, files, files_hash, note, created_by, updated_at) VALUES ` +
+      `(${sqlEscape(name)}, ${sqlEscape(filesJson)}, ${sqlEscape(hash)}, ${sqlEscape(note)}, 'seed', NOW(3));\n`,
     );
-    console.log(`模板 ${name} v${ver} 已写入（hash=${hash.slice(0, 8)}）`);
+    console.log(`模板 ${name} 已写入（hash=${hash.slice(0, 8)}）`);
   }
   // 设活跃模板（oc_setting.updated_at 无 DB 默认值，显式 NOW(3)）
   mysql(

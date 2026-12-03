@@ -4,7 +4,7 @@
 
 | 文件 | 内容 | 来源 |
 |---|---|---|
-| `template.json` | 活跃模板最新版（管控字段集 + 人设 3 文件），`{name, version, note, files, filesHash, exportedAt}` | 管理端「智能体配置 → 导出 JSON」，或 `node scripts/export-deployment.mjs` |
+| `template.json` | 活跃模板（管控字段集 + 人设 3 文件），`{name, note, files, filesHash, exportedAt}` | 管理端「智能体配置 → 导出 JSON」，或 `node scripts/export-deployment.mjs` |
 | `packages.json` | 标准清单条目 `{items:[{kind, spec, sourceType, displayName, version, note, enabled}]}` | 管理端「标准清单 → 导出清单」，或同上脚本 |
 
 **不含**：真实 API Key（配置仅 `${NAME}` 引用，新服务器在凭据库/模型配置另录）、
@@ -15,7 +15,7 @@
 ```bash
 # 1. 装系统（含数据库迁移、镜像、服务）
 bash deploy/install.sh
-# 2. 导入部署包（幂等：模板内容一致跳过、清单 kind+spec 查重跳过；并设活跃模板）
+# 2. 导入部署包（幂等：模板已存在则不覆盖、清单 kind+spec 查重跳过；并设活跃模板）
 node scripts/seed-deployment.mjs
 ```
 

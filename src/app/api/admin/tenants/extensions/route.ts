@@ -81,7 +81,7 @@ async function pendingSecretFields(
  * GET ?tenant=&kind=skills&id=&what=declaration → { declaration }  单个技能声明 + frontmatter 原文
  * GET ?tenant=&kind=plugins → { items, secrets, todo }  secrets = 各插件声明的密钥字段（5 分钟缓存），
  *   todo = 其中尚未填写的字段（列表把「已启用且待配置」排最前）
- * POST { tenant:"__all__", kind, entries: { id: bool } } → 整图写入模板开关（新版本，不碰容器）
+ * POST { tenant:"__all__", kind, entries: { id: bool } } → 整图写入模板开关（覆盖保存，不碰容器）
  * POST { tenant, kind, id, enabled, restart } → { status }  单租户开关
  * POST { tenant, kind, batch: { id: bool }, restart } → { status }  批量开关（一次写配置+一次重启）
  * POST { tenantIds:[...], kind, id, enabled, restart } → { applied, failed }  批量
@@ -205,7 +205,7 @@ export async function POST(request: Request) {
     const id = String(body.id || "").trim();
     const restart = parseRestart(body.restart);
 
-    // 「所有租户」= 模板修改模式：整图写入模板开关（校验后新版本，不碰容器）
+    // 「所有租户」= 模板修改模式：整图写入模板开关（校验后覆盖保存，不碰容器）
     if (String(body.tenant || "").trim() === TEMPLATE_TENANT_ID) {
       if (!body.entries || typeof body.entries !== "object") throw new Error("缺少 entries（开关图）");
       const user = await getCurrentUser();
@@ -218,7 +218,7 @@ export async function POST(request: Request) {
       await logOperation({
         module: "租户管理",
         operType: OperType.UPDATE,
-        description: `模板 v${row.version} ${kind === "skills" ? "技能" : "插件"}开关保存（${Object.keys(body.entries).length} 项）`,
+        description: `模板 ${row.name} ${kind === "skills" ? "技能" : "插件"}开关保存（${Object.keys(body.entries).length} 项）`,
         request,
         costTime: Date.now() - t0,
       });

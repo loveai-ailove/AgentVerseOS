@@ -21,31 +21,28 @@ const TABS: Array<{ k: Tab; label: string }> = [
 
 interface TemplateRow {
   name: string;
-  version: number;
   filesHash: string;
   note: string | null;
   createdBy: string;
   createdAt: string;
+  updatedAt: string;
 }
 interface TemplateNameRow {
   name: string;
-  latestVersion: number;
-  versions: number;
   active: boolean;
   updatedAt: string;
 }
 interface TemplateData {
   template: TemplateRow | null;
-  history: Array<{ version: number; note: string | null; createdBy: string; createdAt: string }>;
   names: TemplateNameRow[];
   active: string;
 }
 
 /**
- * 智能体配置（2026-11-30 定稿形态；2026-12-03 二期：多模板管理）
- * 头部：出厂模板信息栏（当前活跃 name/版本/时间/创建人/hash）+ 模板管理区（新建/设为当前/
+ * 智能体配置（2026-11-30 定稿形态；2026-12-03 多模板，同日简化：一模板一配置）
+ * 头部：模板信息栏（当前活跃 name/时间/创建人/hash）+ 模板管理区（新建/设为当前/
  * 导入导出/删除）+ 模式选择器（所有租户=模板修改模式 / 具体租户=个人配置模式）。
- * 表单始终编辑「当前活跃」模板（5 个功能表单 getter 共用活跃指针，零改动跟随）；
+ * 表单始终编辑「当前活跃」模板，保存即覆盖（留旧配置 = 先「新建模板」复制留底）；
  * 编辑其它模板 = 先选中再「设为当前」。切换活跃不自动同步租户，到「配置同步」页下发。
  * Tab：原 模型/插件技能/MCP/智能体/容器配置 五个功能表单原样收编。
  */
@@ -112,7 +109,7 @@ export function AgentConfigEditor() {
   };
 
   const createTpl = async () => {
-    const name = prompt(`新模板名称（将从 ${sel || "活跃模板"} 复制为 v1；允许中英文/数字/_-.）：`);
+    const name = prompt(`新模板名称（将从 ${sel || "活跃模板"} 复制一份配置；允许中英文/数字/_-.）：`);
     if (!name?.trim()) return;
     setMgrBusy("create");
     setTplErr("");
@@ -123,7 +120,7 @@ export function AgentConfigEditor() {
       });
       await loadTemplate();
       setSelName(d.template.name);
-      setMgrMsg(`已新建模板 ${d.template.name}（复制为 v${d.template.version}；点「设为当前」后表单即可编辑它）`);
+      setMgrMsg(`已新建模板 ${d.template.name}（从源模板复制；点「设为当前」后表单即可编辑它）`);
     } catch (e) {
       setTplErr((e as Error).message);
     } finally {
@@ -137,13 +134,18 @@ export function AgentConfigEditor() {
     setMgrMsg("");
     try {
       const json = JSON.parse(await file.text());
+      // 同名导入 = 覆盖现有模板，先确认（异名新建无需确认）
+      const targetName = typeof json?.name === "string" ? json.name.trim() : "";
+      if (targetName && (data?.names ?? []).some((n) => n.name === targetName)) {
+        if (!confirm(`模板 ${targetName} 已存在，导入将覆盖其现有配置（不可恢复）。继续？`)) return;
+      }
       const d = await adminFetch<{ template: TemplateRow }>("/api/admin/tenants/agent-template", {
         body: { action: "import", json },
       });
       await loadTemplate();
       setSelName(d.template.name);
       if (d.template.name === active) setFormKey((k) => k + 1);
-      setMgrMsg(`已导入模板 ${d.template.name} v${d.template.version}（同名追加新版本；点「设为当前」生效）`);
+      setMgrMsg(`已导入模板 ${d.template.name}（同名覆盖/异名新建；点「设为当前」生效）`);
     } catch (e) {
       setTplErr((e as Error).message);
     } finally {
@@ -160,7 +162,7 @@ export function AgentConfigEditor() {
         `/api/admin/tenants/agent-template?export=1&name=${encodeURIComponent(sel)}`,
         `template-${sel}.json`,
       );
-      setMgrMsg(`已导出模板 ${sel}（最新版；不含真实密钥，新服务器需另录 key）`);
+      setMgrMsg(`已导出模板 ${sel}（不含真实密钥，新服务器需另录 key）`);
     } catch (e) {
       setTplErr((e as Error).message);
     } finally {
@@ -170,7 +172,7 @@ export function AgentConfigEditor() {
 
   const deleteTpl = () => {
     if (!sel || sel === active) return;
-    if (!confirm(`删除模板 ${sel} 及其全部版本？不可恢复（租户已同步的配置不受影响）。`)) return;
+    if (!confirm(`删除模板 ${sel}？不可恢复（租户已同步的配置不受影响）。`)) return;
     void mgrAction("delete", { action: "delete", name: sel }, `已删除模板 ${sel}`, false);
   };
 
@@ -184,12 +186,12 @@ export function AgentConfigEditor() {
             {tplErr
               ? `模板信息加载失败：${tplErr}`
               : t
-                ? `当前活跃 ${t.name} v${t.version} · ${new Date(t.createdAt).toLocaleString("zh-CN")} · ${t.createdBy} · hash ${t.filesHash.slice(0, 8)}${t.note ? ` · ${t.note}` : ""}`
+                ? `当前活跃 ${t.name} · 最后修改 ${new Date(t.updatedAt).toLocaleString("zh-CN")} · ${t.createdBy} · hash ${t.filesHash.slice(0, 8)}${t.note ? ` · ${t.note}` : ""}`
                 : "模板尚未建立（功能表单在「所有租户」模式下首次保存时自动播种基线）"}
           </p>
           <p className="mt-0.5 text-xs text-gray-400">
             {isAll
-              ? "模板修改模式：下方各表单读写出厂模板，保存写入模板新版本（不碰容器），到「配置同步」页统一下发。"
+              ? "模板修改模式：下方各表单读出当前模板，保存即覆盖该模板（不碰容器；留旧配置请先「新建模板」复制），到「配置同步」页统一下发。"
               : `个人配置模式：${tenant}，下方各表单直改该租户自己的配置。`}
           </p>
         </div>
@@ -212,7 +214,7 @@ export function AgentConfigEditor() {
           >
             {(data?.names ?? []).map((n) => (
               <option key={n.name} value={n.name}>
-                {n.name}（v{n.latestVersion} · {n.versions} 个版本{n.active ? " · 当前" : ""}）
+                {n.name}{n.active ? "（当前）" : ""}
               </option>
             ))}
             {!data?.names.length && <option value="">暂无模板</option>}
@@ -228,7 +230,7 @@ export function AgentConfigEditor() {
           <button
             disabled={!!mgrBusy}
             onClick={createTpl}
-            title={`从选中模板复制 files 建新模板 v1`}
+            title={`从选中模板复制一份配置建新模板（留旧配置就靠它）`}
             className="rounded-lg bg-gray-100 px-3 py-1.5 text-xs font-medium text-gray-600 hover:bg-gray-200 disabled:opacity-50"
           >
             {mgrBusy === "create" ? "新建中…" : "新建模板"}
@@ -236,7 +238,7 @@ export function AgentConfigEditor() {
           <button
             disabled={!!mgrBusy}
             onClick={() => fileRef.current?.click()}
-            title="导入模板 JSON（同名追加新版本/异名建 v1）"
+            title="导入模板 JSON（同名覆盖/异名新建）"
             className="rounded-lg bg-gray-100 px-3 py-1.5 text-xs font-medium text-gray-600 hover:bg-gray-200 disabled:opacity-50"
           >
             {mgrBusy === "import" ? "导入中…" : "导入 JSON"}
@@ -244,7 +246,7 @@ export function AgentConfigEditor() {
           <button
             disabled={!sel || !!mgrBusy}
             onClick={exportTpl}
-            title="导出选中模板最新版 JSON（交付/备份；不含真实密钥）"
+            title="导出选中模板 JSON（交付/备份；不含真实密钥）"
             className="rounded-lg bg-gray-100 px-3 py-1.5 text-xs font-medium text-gray-600 hover:bg-gray-200 disabled:opacity-50"
           >
             {mgrBusy === "export" ? "导出中…" : "导出 JSON"}
@@ -252,7 +254,7 @@ export function AgentConfigEditor() {
           <button
             disabled={!sel || sel === active || !!mgrBusy}
             onClick={deleteTpl}
-            title="删除选中模板全部版本（活跃模板不可删）"
+            title="删除选中模板（活跃模板不可删）"
             className="rounded-lg bg-red-50 px-3 py-1.5 text-xs font-medium text-red-600 hover:bg-red-100 disabled:opacity-40"
           >
             {mgrBusy === "delete" ? "删除中…" : "删除"}

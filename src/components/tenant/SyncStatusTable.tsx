@@ -16,20 +16,17 @@ interface TenantSyncStatus {
   status: "synced" | "drifted" | "failed" | "pending";
   reason: string | null;
   lastSyncedTemplateName: string | null;
-  lastSyncedVersion: number | null;
   lastSyncedAt: string | null;
   checkedAt: string;
   diffCount: number;
   diffs: ConfigDiff[];
 }
 interface StatusData {
-  template: { name: string; version: number; createdAt: string; filesHash: string } | null;
+  template: { name: string; updatedAt: string; filesHash: string } | null;
   tenants: TenantSyncStatus[];
 }
 interface TemplateNameRow {
   name: string;
-  latestVersion: number;
-  versions: number;
   active: boolean;
   updatedAt: string;
 }
@@ -44,9 +41,9 @@ const STATUS_BADGE: Record<string, { cls: string; text: string }> = {
 const val = (v: unknown) => (v == null ? "(空)" : String(v));
 
 /**
- * 配置同步（原「统一策略」重定位，2026-11-30 一期；2026-12-03 二期：可选模板/版本）
+ * 配置同步（原「统一策略」重定位，2026-11-30 一期；2026-12-03 多模板：可选模板）
  * 拿模板 vs 各租户配置文件比较：显示谁没同步、为什么、差异在哪个文件/字段；
- * 可选模板/历史版本对账与下发（缺省活跃模板最新版）；可同步单租户 / 全部，失败可回滚。
+ * 可选模板对账与下发（缺省活跃模板）；可同步单租户 / 全部，失败可回滚。
  */
 export function SyncStatusTable() {
   const [data, setData] = useState<StatusData | null>(null);
@@ -56,12 +53,10 @@ export function SyncStatusTable() {
   const [msg, setMsg] = useState("");
   const [expanded, setExpanded] = useState<string | null>(null);
   const [restartMode, setRestartMode] = useState<"never" | "if-running" | "always">("if-running");
-  // 模板选择："" = 活跃模板；0 = 最新版
+  // 模板选择："" = 活跃模板
   const [names, setNames] = useState<TemplateNameRow[]>([]);
   const [activeName, setActiveName] = useState("");
   const [tplName, setTplName] = useState("");
-  const [tplVersion, setTplVersion] = useState(0);
-  const [versions, setVersions] = useState<number[]>([]);
 
   useEffect(() => {
     adminFetch<{ names: TemplateNameRow[]; active: string }>("/api/admin/tenants/agent-template")
@@ -72,33 +67,19 @@ export function SyncStatusTable() {
       .catch(() => undefined);
   }, []);
 
-  // 选中模板的版本列表（对账/下发可选历史版本，如切回 v6）
-  useEffect(() => {
-    const n = tplName || activeName;
-    if (!n) return;
-    adminFetch<{ history: Array<{ version: number }> }>(
-      `/api/admin/tenants/agent-template?name=${encodeURIComponent(n)}`,
-    )
-      .then((d) => setVersions((d.history ?? []).map((h) => h.version)))
-      .catch(() => setVersions([]));
-  }, [tplName, activeName]);
-
   const load = useCallback(async () => {
     setLoading(true);
     setError("");
     try {
-      const qs = new URLSearchParams();
-      if (tplName) qs.set("templateName", tplName);
-      if (tplVersion > 0) qs.set("version", String(tplVersion));
-      const q = qs.toString();
-      const d = await adminFetch<StatusData>(`/api/admin/tenants/agent-template/sync-status${q ? `?${q}` : ""}`);
+      const qs = tplName ? `?templateName=${encodeURIComponent(tplName)}` : "";
+      const d = await adminFetch<StatusData>(`/api/admin/tenants/agent-template/sync-status${qs}`);
       setData(d);
     } catch (e) {
       setError((e as Error).message);
     } finally {
       setLoading(false);
     }
-  }, [tplName, tplVersion]);
+  }, [tplName]);
 
   useEffect(() => {
     void load();
@@ -106,7 +87,7 @@ export function SyncStatusTable() {
 
   const sync = async (tenantIds: string[]) => {
     const target = tenantIds.length === 1 ? `租户 ${tenantIds[0]}` : `全部 ${data?.tenants.length ?? 0} 个租户`;
-    const tplLabel = `${tplName || activeName || "default"}${tplVersion > 0 ? ` v${tplVersion}` : "（最新版）"}`;
+    const tplLabel = tplName || activeName || "default";
     if (!confirm(`将把模板 ${tplLabel} 同步到${target}（管控字段整体替换、人设文件覆盖，per-tenant 字段不动）？`)) return;
     setBusy(true);
     setError("");
@@ -114,7 +95,7 @@ export function SyncStatusTable() {
     try {
       const d = await adminFetch<{ applied: string[]; failed: Array<{ id: string; error: string }> }>(
         "/api/admin/tenants/agent-template/sync",
-        { body: { tenantIds, restart: restartMode, templateName: tplName || undefined, version: tplVersion || undefined } },
+        { body: { tenantIds, restart: restartMode, templateName: tplName || undefined } },
       );
       setMsg(
         `同步完成：成功 ${d.applied.length}，失败 ${d.failed.length}` +
@@ -166,9 +147,9 @@ export function SyncStatusTable() {
           <h2 className="text-base font-semibold text-gray-800">配置同步（对账）</h2>
           <p className="mt-0.5 text-xs text-gray-400">
             {data?.template
-              ? `模板 ${data.template.name} v${data.template.version} · ${new Date(data.template.createdAt).toLocaleString("zh-CN")} · hash ${data.template.filesHash.slice(0, 8)}`
-              : tplName || tplVersion
-                ? "选中的模板/版本不存在"
+              ? `模板 ${data.template.name} · 最后修改 ${new Date(data.template.updatedAt).toLocaleString("zh-CN")} · hash ${data.template.filesHash.slice(0, 8)}`
+              : tplName
+                ? "选中的模板不存在"
                 : "模板尚未建立（先到「智能体配置」页保存）"}
             {counts.map(({ s, n }) => n > 0 && (
               <span key={s} className={`ml-2 rounded-full px-2 py-0.5 text-xs ${STATUS_BADGE[s].cls}`}>{STATUS_BADGE[s].text} {n}</span>
@@ -178,27 +159,13 @@ export function SyncStatusTable() {
         <div className="flex flex-wrap items-center gap-2">
           <select
             value={tplName}
-            onChange={(e) => {
-              setTplName(e.target.value);
-              setTplVersion(0);
-            }}
+            onChange={(e) => setTplName(e.target.value)}
             title="对账/下发按选中模板（缺省活跃）；切换后需重新同步"
             className="rounded-lg border border-gray-200 px-2 py-1.5 text-xs"
           >
             <option value="">活跃模板（{activeName || "default"}）</option>
             {names.filter((n) => !n.active).map((n) => (
-              <option key={n.name} value={n.name}>{n.name}（v{n.latestVersion}）</option>
-            ))}
-          </select>
-          <select
-            value={tplVersion}
-            onChange={(e) => setTplVersion(Number(e.target.value))}
-            title="可选历史版本下发（如切回 v6）；缺省最新版"
-            className="rounded-lg border border-gray-200 px-2 py-1.5 text-xs"
-          >
-            <option value={0}>最新版</option>
-            {versions.map((v) => (
-              <option key={v} value={v}>v{v}</option>
+              <option key={n.name} value={n.name}>{n.name}</option>
             ))}
           </select>
           <select
@@ -255,7 +222,7 @@ export function SyncStatusTable() {
                     </td>
                     <td className="px-4 py-2.5 text-xs text-gray-500">
                       {t.lastSyncedAt
-                        ? `${t.lastSyncedTemplateName ? `${t.lastSyncedTemplateName} ` : ""}v${t.lastSyncedVersion} · ${new Date(t.lastSyncedAt).toLocaleString("zh-CN")}`
+                        ? `${t.lastSyncedTemplateName ? `${t.lastSyncedTemplateName} · ` : ""}${new Date(t.lastSyncedAt).toLocaleString("zh-CN")}`
                         : "从未同步"}
                     </td>
                     <td className="px-4 py-2.5">
@@ -333,9 +300,9 @@ export function SyncStatusTable() {
       </div>
 
       <p className="text-xs text-gray-400">
-        说明：对账以文件内容 diff 为准（版本号仅展示）。管控字段整体替换、人设文件整体覆盖；
+        说明：对账以文件内容 diff 为准。管控字段整体替换、人设文件整体覆盖；
         per-tenant 字段（认证密钥 / 网段等）不参与对账也不会被覆盖；数据面（用户记忆/会话）严禁触碰。
-        同步前自动在租户目录内留 .pre-edit 快照，失败可回滚。选中非活跃模板/历史版本时，对账与下发均按选中项；
+        同步前自动在租户目录内留 .pre-edit 快照，失败可回滚。选中非活跃模板时，对账与下发均按选中项；
         切换活跃模板后租户不会自动同步，需在此页显式「同步全部租户」。
       </p>
     </div>

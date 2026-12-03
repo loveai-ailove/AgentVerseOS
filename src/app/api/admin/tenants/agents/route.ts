@@ -30,7 +30,7 @@ function parseRestart(v: unknown): ConfigRestartMode {
  * 智能体统一配置
  * GET  ?tenant=&withPersona=1 → { settings, persona? }
  *      ?tenant=__all__ → 读模板映射（identity/主模型/联网/工具策略 + 模板人设 3 文件）
- * POST { tenant:"__all__", settings?/persona? } → 写模板对应段（新版本，不碰容器）
+ * POST { tenant:"__all__", settings?/persona? } → 写模板对应段（覆盖保存，不碰容器）
  * POST { tenant, settings?, persona?, restart }
  *   - settings 存在 → 保存身份/模型/工具/联网（写 openclaw.json，按 restart 重启）
  *   - persona  存在 → 保存人设 md 文件（无需重启）
@@ -79,7 +79,7 @@ export async function POST(request: Request) {
       note?: string;
     };
 
-    // 「所有租户」= 模板修改模式：写模板对应段（校验后落库新版本，不碰容器）
+    // 「所有租户」= 模板修改模式：写模板对应段（校验后覆盖保存，不碰容器）
     if (String(body.tenant || "").trim() === TEMPLATE_TENANT_ID) {
       if (!body.settings && !body.persona) throw new Error("缺少 settings 或 persona");
       const user = await getCurrentUser();
@@ -92,7 +92,7 @@ export async function POST(request: Request) {
       await logOperation({
         module: "租户管理",
         operType: OperType.UPDATE,
-        description: `模板 v${row.version} 智能体设置保存（${[
+        description: `模板 ${row.name} 智能体设置保存（${[
           body.settings ? "设置" : "",
           body.persona ? "人设" : "",
         ]

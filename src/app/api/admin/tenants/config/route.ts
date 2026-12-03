@@ -17,7 +17,7 @@ import {
  * 容器内配置（租户 openclaw.json）
  * GET  ?tenant= → { path, config }
  *      ?tenant=__all__ → 读模板管控字段集（「所有租户」= 模板修改模式）
- * POST { tenant:"__all__", config } → 整体替换模板 openclaw 树（仅管控字段，校验后新版本）
+ * POST { tenant:"__all__", config } → 整体替换模板 openclaw 树（仅管控字段，校验后覆盖保存）
  * POST { tenant, config, restart } → 覆盖写入（留 .pre-edit 备份）+ 可选重启
  * POST { tenantIds:[...], config, restart } → 批量深合并补丁（只改传入的段，
  *      不动各租户 token 等个性化字段；null = 显式删除该段）→ { applied, failed }
@@ -62,7 +62,7 @@ export async function POST(request: Request) {
       );
       await logOperation({
         module: "租户管理", operType: OperType.UPDATE,
-        description: `模板 v${row.version} 容器配置（管控字段集）保存`,
+        description: `模板 ${row.name} 容器配置（管控字段集）保存`,
         request, costTime: Date.now() - t0,
       });
       return NextResponse.json({ status: "template", template: row });

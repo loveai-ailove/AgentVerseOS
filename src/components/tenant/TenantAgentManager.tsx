@@ -104,8 +104,8 @@ export function TenantAgentManager({ tenant }: { tenant: string }) {
       // 只提交本页字段（工具策略/联网已并入「插件 & 技能」页统一管理）
       const payload = { identity: settings.identity, primaryModel: settings.primaryModel };
       if (isAll) {
-        // 「所有租户」= 模板修改模式：写模板对应段（新版本，不碰容器）
-        const d = await adminFetch<{ status: string; template?: { version: number } }>(
+        // 「所有租户」= 模板修改模式：写模板对应段（覆盖保存，不碰容器）
+        const d = await adminFetch<{ status: string; template?: { name: string } }>(
           "/api/admin/tenants/agents",
           {
             body: {
@@ -117,7 +117,7 @@ export function TenantAgentManager({ tenant }: { tenant: string }) {
         );
         setMsg(
           d.template
-            ? `已保存为统一模板 v${d.template.version}（未下发，请到「配置同步」页执行同步）`
+            ? `已保存到模板 ${d.template.name}（未下发，请到「配置同步」页执行同步）`
             : `已保存：${d.status}`,
         );
       } else {
@@ -152,7 +152,7 @@ export function TenantAgentManager({ tenant }: { tenant: string }) {
 
       {isAll && (
         <div className="rounded-xl border border-blue-100 bg-blue-50/60 px-4 py-2.5 text-xs text-blue-800">
-          「所有租户」= 模板修改模式：当前展示统一模板（身份/主模型 + 人设 3 文件），保存写入模板新版本（不碰容器），
+          「所有租户」= 模板修改模式：当前展示统一模板（身份/主模型 + 人设 3 文件），保存即覆盖该模板（不碰容器），
           到「配置同步」页统一下发到全部 {tenants.length} 个租户。头像上传仅支持单租户（USER.md 属用户个人数据，不入模板）。
         </div>
       )}

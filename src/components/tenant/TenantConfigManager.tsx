@@ -92,16 +92,16 @@ export function TenantConfigManager({ tenant }: { tenant: string }) {
     setSaving(true);
     setMsg("");
     try {
-      let d: { status?: string; applied?: string[]; failed?: Array<{ id: string; error: string }>; template?: { version: number } };
+      let d: { status?: string; applied?: string[]; failed?: Array<{ id: string; error: string }>; template?: { name: string } };
       if (isAll) {
-        // 「所有租户」= 模板修改模式：整体替换模板管控字段集（仅管控顶层键，校验后新版本）
-        if (!confirm(`将当前内容（${Object.keys(config as Record<string, unknown>).length} 组顶层字段）整体保存为统一模板新版本？\n仅允许管控字段（非管控字段会被校验拒绝）；保存后到「配置同步」页下发。`)) return;
+        // 「所有租户」= 模板修改模式：整体替换模板管控字段集（仅管控顶层键，校验后覆盖保存）
+        if (!confirm(`将当前内容（${Object.keys(config as Record<string, unknown>).length} 组顶层字段）整体保存并覆盖统一模板？\n仅允许管控字段（非管控字段会被校验拒绝）；保存后到「配置同步」页下发。`)) return;
         d = await adminFetch("/api/admin/tenants/config", {
           body: { tenant: ALL_TENANTS, config },
         });
         setMsg(
           d.template
-            ? `已保存为统一模板 v${d.template.version}（未下发，请到「配置同步」页执行同步）`
+            ? `已保存到模板 ${d.template.name}（未下发，请到「配置同步」页执行同步）`
             : `已保存：${d.status}`,
         );
         return;
@@ -136,7 +136,7 @@ export function TenantConfigManager({ tenant }: { tenant: string }) {
       {isAll && (
         <div className="rounded-xl border border-blue-100 bg-blue-50/60 px-4 py-2.5 text-xs text-blue-800">
           「所有租户」= 模板修改模式：当前展示统一模板的管控字段集（agents/models/tools/plugins/skills/mcp/memory/ui），
-          保存整体替换模板新版本（仅管控字段，不碰容器），到「配置同步」页统一下发到全部 {tenants.length} 个租户。
+          保存整体覆盖模板（仅管控字段，不碰容器），到「配置同步」页统一下发到全部 {tenants.length} 个租户。
         </div>
       )}
 

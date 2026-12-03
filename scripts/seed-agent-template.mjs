@@ -2,7 +2,7 @@
 /**
  * 智能体配置模板初始 seed（一次性，可重复执行——已存在模板则跳过）。
  *
- * 从指定租户（默认 t1）的 state 提取管控字段 + 人设文件，作为 agent_template v1。
+ * 从指定租户（默认 t1）的 state 提取管控字段 + 人设文件，作为 agent_template 的 default 模板。
  * 用法：node scripts/seed-agent-template.mjs [tenantId] [stateDir]
  *   stateDir 缺省 = <TENANT_STATE_ROOT>/<tenantId>/state（双布局自动兼容）
  *
@@ -101,7 +101,7 @@ async function main() {
   const existing = mysql("SELECT COUNT(*) AS n FROM agent_template;");
   const n = Number((existing.match(/(\d+)\s*$/m) ?? [])[1] ?? 0);
   if (n > 0) {
-    console.log(`agent_template 已有 ${n} 个版本，跳过 seed。`);
+    console.log(`agent_template 已有 ${n} 个模板，跳过 seed。`);
     return;
   }
 
@@ -127,10 +127,10 @@ async function main() {
   const hash = crypto.createHash("sha256").update(filesJson).digest("hex");
 
   mysql(
-    `INSERT INTO agent_template (version, files, files_hash, note, created_by) VALUES ` +
-    `(1, ${sqlEscape(filesJson)}, ${sqlEscape(hash)}, ${sqlEscape(`初始模板：从租户 ${tenantId} 提取（seed 脚本）`)}, ${sqlEscape("seed")});\n`,
+    `INSERT INTO agent_template (name, files, files_hash, note, created_by, updated_at) VALUES ` +
+    `('default', ${sqlEscape(filesJson)}, ${sqlEscape(hash)}, ${sqlEscape(`初始模板：从租户 ${tenantId} 提取（seed 脚本）`)}, ${sqlEscape("seed")}, NOW(3));\n`,
   );
-  console.log(`模板 v1 已写入（来源租户 ${tenantId}，hash=${hash.slice(0, 8)}，管控键 ${Object.keys(openclaw).length} 个顶层 / 人设 ${Object.keys(personas).length} 个文件）`);
+  console.log(`模板 default 已写入（来源租户 ${tenantId}，hash=${hash.slice(0, 8)}，管控键 ${Object.keys(openclaw).length} 个顶层 / 人设 ${Object.keys(personas).length} 个文件）`);
 }
 
 main().catch((e) => {

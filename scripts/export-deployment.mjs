@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * 部署包导出（2026-12-03 二期，seed-deployment.mjs 的逆向配套）：
- * 从当前库导出模板最新版 + 标准清单到 assets/deployment/template.json + packages.json。
+ * 从当前库导出活跃模板（或指定模板）+ 标准清单到 assets/deployment/template.json + packages.json。
  * 交付/备份载体，可进 git；不含真实密钥（模板配置仅 ${NAME} 引用），不含安装状态
  * （oc_package_install 由新服务器下发时重建）。
  *
@@ -69,8 +69,8 @@ const mysqlRaw = (sql) => {
 function main() {
   const active = wantName || mysqlRaw(`SELECT \`value\` FROM oc_setting WHERE \`key\`='agent_template.active';`) || "default";
   const tplRaw = mysqlRaw(
-    `SELECT JSON_OBJECT('name',name,'version',version,'note',note,'files',files,'filesHash',files_hash) ` +
-    `FROM agent_template WHERE name='${active.replace(/'/g, "''")}' ORDER BY version DESC LIMIT 1;`,
+    `SELECT JSON_OBJECT('name',name,'note',note,'files',files,'filesHash',files_hash) ` +
+    `FROM agent_template WHERE name='${active.replace(/'/g, "''")}';`,
   );
   if (!tplRaw || tplRaw === "NULL") throw new Error(`模板 ${active} 不存在，无法导出`);
   const tpl = JSON.parse(tplRaw);
@@ -88,7 +88,7 @@ function main() {
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(path.join(dir, "template.json"), JSON.stringify(tpl, null, 2) + "\n", "utf8");
   fs.writeFileSync(path.join(dir, "packages.json"), JSON.stringify({ items, exportedAt: new Date().toISOString() }, null, 2) + "\n", "utf8");
-  console.log(`已导出 ${dir}/template.json（${tpl.name} v${tpl.version}，hash=${String(tpl.filesHash).slice(0, 8)}）`);
+  console.log(`已导出 ${dir}/template.json（${tpl.name}，hash=${String(tpl.filesHash).slice(0, 8)}）`);
   console.log(`已导出 ${dir}/packages.json（${items.length} 条；不含安装状态与真实密钥）`);
 }
 

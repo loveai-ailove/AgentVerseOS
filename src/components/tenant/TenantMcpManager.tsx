@@ -177,10 +177,10 @@ export function TenantMcpManager({ tenant }: { tenant: string }) {
     setError("");
     setMsg("");
     try {
-      let d: { status?: string; applied?: string[]; failed?: Array<{ id: string; error: string }>; template?: { version: number } };
+      let d: { status?: string; applied?: string[]; failed?: Array<{ id: string; error: string }>; template?: { name: string } };
       if (isAll) {
-        // 「所有租户」= 模板修改模式：整体替换模板 mcp.servers（落库新版本，不碰容器）
-        if (!confirm(`将当前 MCP 配置（${Object.keys(next).length} 个 server）保存为统一模板新版本？\n保存后到「配置同步」页下发到全部租户。`)) {
+        // 「所有租户」= 模板修改模式：整体替换模板 mcp.servers（覆盖落库，不碰容器）
+        if (!confirm(`将当前 MCP 配置（${Object.keys(next).length} 个 server）保存并覆盖统一模板？\n保存后到「配置同步」页下发到全部租户。`)) {
           setSaving(false);
           return;
         }
@@ -202,7 +202,7 @@ export function TenantMcpManager({ tenant }: { tenant: string }) {
       if (d.applied) {
         setMsg(`同步完成：成功 ${d.applied.length}，失败 ${(d.failed || []).length}${(d.failed || []).length ? `（${d.failed!.map((f) => f.id + ": " + f.error).join("；")}` : ""}`);
       } else if (d.template) {
-        setMsg(`已保存为统一模板 v${d.template.version}（未下发，请到「配置同步」页执行同步）`);
+        setMsg(`已保存到模板 ${d.template.name}（未下发，请到「配置同步」页执行同步）`);
       } else {
         setMsg(`已保存：${d.status}`);
       }
@@ -224,7 +224,7 @@ export function TenantMcpManager({ tenant }: { tenant: string }) {
     setError("");
     setMsg("");
     try {
-      let d: { status?: string; applied?: string[]; failed?: Array<{ id: string; error: string }>; template?: { version: number } };
+      let d: { status?: string; applied?: string[]; failed?: Array<{ id: string; error: string }>; template?: { name: string } };
       if (isAll) {
         // 模板修改模式：删除 = 整体替换模板 mcp.servers
         d = await adminFetch("/api/admin/tenants/mcp", {
@@ -235,7 +235,7 @@ export function TenantMcpManager({ tenant }: { tenant: string }) {
           body: { tenant: tenant, servers: next, restart },
         });
       }
-      setMsg(d.template ? `已删除 ${name}，模板保存为 v${d.template.version}（到「配置同步」页下发）` : d.applied ? `已删除 ${name}，同步成功 ${d.applied.length} 个容器` : `已删除 ${name}：${d.status}`);
+      setMsg(d.template ? `已删除 ${name}，模板 ${d.template.name} 已覆盖保存（到「配置同步」页下发）` : d.applied ? `已删除 ${name}，同步成功 ${d.applied.length} 个容器` : `已删除 ${name}：${d.status}`);
       setServers(next);
     } catch (e) {
       setError((e as Error).message);
@@ -300,7 +300,7 @@ export function TenantMcpManager({ tenant }: { tenant: string }) {
 
       {isAll && (
         <div className="rounded-xl border border-blue-100 bg-blue-50/60 px-4 py-2.5 text-xs text-blue-800">
-          「所有租户」= 模板修改模式：当前展示统一模板的 MCP 配置，保存/删除会写入模板新版本（不碰容器），
+          「所有租户」= 模板修改模式：当前展示统一模板的 MCP 配置，保存/删除会覆盖写入模板（不碰容器），
           到「配置同步」页统一下发到全部 {tenants.length} 个租户。连接探测需选择具体租户。
         </div>
       )}
