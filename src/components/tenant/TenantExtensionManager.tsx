@@ -1,9 +1,9 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Modal } from "@/components/ui/Modal";
 import { Pagination } from "@/components/ui/Pagination";
-import { adminFetch } from "@/lib/tenant/api-client";
+import { adminFetch, downloadAdminJson } from "@/lib/tenant/api-client";
 import { ALL_TENANTS, templateTenant, type TenantOpt } from "./TenantSelector";
 import { TenantToolsPanel } from "./TenantToolsPanel";
 import { TenantSecretManager } from "./TenantSecretManager";
@@ -137,6 +137,7 @@ export function TenantExtensionManager({ tenant }: { tenant: string }) {
   const [pkgSelected, setPkgSelected] = useState<Set<number>>(new Set());
   const [pkgBusy, setPkgBusy] = useState<string | null>(null);
   const [pkgTarget, setPkgTarget] = useState<string>("all");
+  const pkgFileRef = useRef<HTMLInputElement>(null);
   const [pkgCustom, setPkgCustom] = useState("");
   const [deliverResult, setDeliverResult] = useState<{ summary: Record<string, number>; results: DeliverResult[] } | null>(null);
 
@@ -584,6 +585,44 @@ export function TenantExtensionManager({ tenant }: { tenant: string }) {
       await loadPackages();
     } catch (e) {
       setMsg("");
+      setError((e as Error).message);
+    } finally {
+      setPkgBusy(null);
+    }
+  };
+
+  /** 导出标准清单 JSON（交付/备份；不含安装状态，新服务器下发时重建） */
+  const exportPackagesJson = async () => {
+    setPkgBusy("export");
+    setError("");
+    try {
+      await downloadAdminJson("/api/admin/packages?export=1", "packages.json");
+      setMsg("标准清单已导出 packages.json（新服务器导入后选中条目下发，重建安装状态）");
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setPkgBusy(null);
+    }
+  };
+
+  /** 导入标准清单 JSON：逐条建（查重跳过），不触发下发 */
+  const importPackagesJson = async (file: File) => {
+    setPkgBusy("import");
+    setError("");
+    setMsg("");
+    try {
+      const json = JSON.parse(await file.text()) as { items?: unknown };
+      const d = await adminFetch<{ created: number; skipped: number; failed: Array<{ spec: string; error: string }> }>(
+        "/api/admin/packages",
+        { body: { action: "import", items: json.items } },
+      );
+      await loadPackages();
+      setMsg(
+        `清单导入完成：新增 ${d.created}，查重跳过 ${d.skipped}，失败 ${d.failed.length}` +
+          (d.failed.length ? `（${d.failed.map((f) => `${f.spec}: ${f.error}`).join("；")}）` : "") +
+          "。选中条目后点「下发选中」安装到租户。",
+      );
+    } catch (e) {
       setError((e as Error).message);
     } finally {
       setPkgBusy(null);
@@ -1339,6 +1378,33 @@ export function TenantExtensionManager({ tenant }: { tenant: string }) {
                   >
                     {pkgBusy === "fill" ? "补装中…" : "立即补装"}
                   </button>
+                  <button
+                    disabled={pkgBusy === "export"}
+                    onClick={exportPackagesJson}
+                    title="导出清单为 packages.json（交付/备份；不含安装状态）"
+                    className="rounded-lg bg-gray-100 px-3 py-2 text-sm font-medium text-gray-600 hover:bg-gray-200 disabled:opacity-40"
+                  >
+                    {pkgBusy === "export" ? "导出中…" : "导出清单"}
+                  </button>
+                  <button
+                    disabled={pkgBusy === "import"}
+                    onClick={() => pkgFileRef.current?.click()}
+                    title="导入 packages.json：逐条建（查重跳过），再下发安装"
+                    className="rounded-lg bg-gray-100 px-3 py-2 text-sm font-medium text-gray-600 hover:bg-gray-200 disabled:opacity-40"
+                  >
+                    {pkgBusy === "import" ? "导入中…" : "导入清单"}
+                  </button>
+                  <input
+                    ref={pkgFileRef}
+                    type="file"
+                    accept="application/json,.json"
+                    className="hidden"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      e.target.value = "";
+                      if (f) void importPackagesJson(f);
+                    }}
+                  />
                 </div>
               </div>
 

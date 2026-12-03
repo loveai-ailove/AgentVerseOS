@@ -101,6 +101,7 @@ export interface TemplateFiles {
 }
 
 export interface TemplateRow {
+  name: string;
   version: number;
   files: TemplateFiles;
   filesHash: string;
@@ -227,14 +228,17 @@ export function validateTemplateFiles(files: unknown): string[] {
   return errs;
 }
 
+/** 模板内容 hash：按键序无关的稳定序列化计算（MySQL JSON 列读回键序与写入不同，
+ * 否则导出→导入往返 hash 不一致，seed 幂等查重会失效） */
 export function templateHash(files: TemplateFiles): string {
-  return crypto.createHash("sha256").update(JSON.stringify(files)).digest("hex");
+  return crypto.createHash("sha256").update(JSON.stringify(stable(files))).digest("hex");
 }
 
 // ---------- 模板 CRUD（AgentTemplate 表） ----------
 
-function toRow(r: { version: number; files: unknown; filesHash: string; note: string | null; createdBy: string; createdAt: Date }): TemplateRow {
+function toRow(r: { name: string; version: number; files: unknown; filesHash: string; note: string | null; createdBy: string; createdAt: Date }): TemplateRow {
   return {
+    name: r.name,
     version: r.version,
     files: r.files as TemplateFiles,
     filesHash: r.filesHash,
@@ -244,8 +248,50 @@ function toRow(r: { version: number; files: unknown; filesHash: string; note: st
   };
 }
 
+// ---------- 活跃模板指针（oc_setting，同 active_image 模式） ----------
+
+const ACTIVE_TEMPLATE_KEY = "agent_template.active";
+export const DEFAULT_TEMPLATE_NAME = "default";
+
+/** 模板标识校验：1~64 字符，允许中英文/数字/下划线/连字符/点，不含空白 */
+export function sanitizeTemplateName(v: unknown): string {
+  const s = String(v ?? "").trim();
+  if (!s) throw new Error("缺少模板名称");
+  if (!/^[\w.\-\u4e00-\u9fa5]{1,64}$/u.test(s)) throw new Error("模板名称只能含中英文、数字、下划线、连字符、点（≤64 字符）");
+  return s;
+}
+
+/** 当前活跃模板名（缺省 default） */
+export async function activeTemplateName(): Promise<string> {
+  const s = await prisma.ocSetting.findUnique({ where: { key: ACTIVE_TEMPLATE_KEY } });
+  return s?.value || DEFAULT_TEMPLATE_NAME;
+}
+
+/** 设活跃模板（必须已存在）；切换后需显式同步租户，不自动下发 */
+export async function setActiveTemplate(name: string): Promise<string> {
+  const n = sanitizeTemplateName(name);
+  const exists = await prisma.agentTemplate.findFirst({ where: { name: n }, select: { id: true } });
+  if (!exists) throw new Error(`模板 ${n} 不存在`);
+  await prisma.ocSetting.upsert({
+    where: { key: ACTIVE_TEMPLATE_KEY },
+    update: { value: n },
+    create: { key: ACTIVE_TEMPLATE_KEY, value: n },
+  });
+  log("agent_template.active ->", n);
+  return n;
+}
+
+/** 当前活跃模板的最新版本（5 个表单模板模式 getter 共用，跟随活跃指针） */
 export async function getCurrentTemplate(): Promise<TemplateRow | null> {
-  const r = await prisma.agentTemplate.findFirst({ orderBy: { version: "desc" } });
+  const name = await activeTemplateName();
+  const r = await prisma.agentTemplate.findFirst({ where: { name }, orderBy: { version: "desc" } });
+  return r ? toRow(r) : null;
+}
+
+/** 指定模板的最新版本（同步页选模板下发用） */
+export async function getTemplateByName(name: string): Promise<TemplateRow | null> {
+  const n = sanitizeTemplateName(name);
+  const r = await prisma.agentTemplate.findFirst({ where: { name: n }, orderBy: { version: "desc" } });
   return r ? toRow(r) : null;
 }
 
@@ -256,30 +302,105 @@ export interface TemplateListRow {
   createdAt: string;
 }
 
-export async function listTemplates(): Promise<TemplateListRow[]> {
+/** 某模板的版本历史（缺省活跃模板） */
+export async function listTemplates(name?: string): Promise<TemplateListRow[]> {
+  const n = name ? sanitizeTemplateName(name) : await activeTemplateName();
   const rows = await prisma.agentTemplate.findMany({
+    where: { name: n },
     orderBy: { version: "desc" },
     select: { version: true, note: true, createdBy: true, createdAt: true },
   });
   return rows.map((r) => ({ version: r.version, note: r.note, createdBy: r.createdBy, createdAt: r.createdAt.toISOString() }));
 }
 
-export async function getTemplateByVersion(version: number): Promise<TemplateRow | null> {
-  const r = await prisma.agentTemplate.findUnique({ where: { version } });
+export interface TemplateNameRow {
+  name: string;
+  latestVersion: number;
+  versions: number;
+  active: boolean;
+  updatedAt: string;
+}
+
+/** 全部模板名列表（含各自最新版本/版本数/是否活跃） */
+export async function listTemplateNames(): Promise<TemplateNameRow[]> {
+  const active = await activeTemplateName();
+  const rows = await prisma.agentTemplate.findMany({
+    orderBy: [{ name: "asc" }, { version: "desc" }],
+    select: { name: true, version: true, createdAt: true },
+  });
+  const map = new Map<string, TemplateNameRow>();
+  for (const r of rows) {
+    const cur = map.get(r.name);
+    if (!cur) {
+      map.set(r.name, { name: r.name, latestVersion: r.version, versions: 1, active: r.name === active, updatedAt: r.createdAt.toISOString() });
+    } else {
+      cur.versions += 1;
+    }
+  }
+  return [...map.values()];
+}
+
+/** 取指定版本（缺省活跃模板） */
+export async function getTemplateByVersion(version: number, name?: string): Promise<TemplateRow | null> {
+  const n = name ? sanitizeTemplateName(name) : await activeTemplateName();
+  const r = await prisma.agentTemplate.findUnique({ where: { name_version: { name: n, version } } });
   return r ? toRow(r) : null;
 }
 
-/** 保存新版本（校验不过 throw，带具体 path 信息） */
-export async function saveTemplate(files: TemplateFiles, note: string | null, createdBy: string): Promise<TemplateRow> {
+/** 保存新版本（校验不过 throw，带具体 path 信息）；name 缺省 = 活跃模板 */
+export async function saveTemplate(files: TemplateFiles, note: string | null, createdBy: string, name?: string): Promise<TemplateRow> {
   const errs = validateTemplateFiles(files);
   if (errs.length) throw new Error(`模板校验失败：${errs.join("；")}`);
-  const last = await prisma.agentTemplate.findFirst({ orderBy: { version: "desc" }, select: { version: true } });
+  const n = name ? sanitizeTemplateName(name) : await activeTemplateName();
+  const last = await prisma.agentTemplate.findFirst({ where: { name: n }, orderBy: { version: "desc" }, select: { version: true } });
   const version = (last?.version ?? 0) + 1;
   const r = await prisma.agentTemplate.create({
-    data: { version, files: files as object, filesHash: templateHash(files), note, createdBy },
+    data: { name: n, version, files: files as object, filesHash: templateHash(files), note, createdBy },
   });
-  log(`模板 v${version} 已保存（hash=${r.filesHash.slice(0, 8)}）`);
+  log(`模板 ${n} v${version} 已保存（hash=${r.filesHash.slice(0, 8)}）`);
   return toRow(r);
+}
+
+/** 新建模板：从某模板某版本复制 files 作 v1（缺省从活跃模板最新版复制） */
+export async function createTemplate(name: string, createdBy: string, fromName?: string, fromVersion?: number): Promise<TemplateRow> {
+  const n = sanitizeTemplateName(name);
+  const dup = await prisma.agentTemplate.findFirst({ where: { name: n }, select: { id: true } });
+  if (dup) throw new Error(`模板 ${n} 已存在`);
+  const src = fromVersion
+    ? await getTemplateByVersion(fromVersion, fromName)
+    : fromName
+      ? await getTemplateByName(fromName)
+      : await getCurrentTemplate();
+  if (!src) throw new Error("没有可复制的源模板（请先建立基线模板）");
+  return saveTemplate(src.files, `从 ${src.name} v${src.version} 复制`, createdBy, n);
+}
+
+/** 删除模板（全部版本）；活跃模板须先切换 */
+export async function deleteTemplate(name: string): Promise<void> {
+  const n = sanitizeTemplateName(name);
+  const active = await activeTemplateName();
+  if (n === active) throw new Error("不能删除当前活跃模板，请先切换到其它模板");
+  await prisma.agentTemplate.deleteMany({ where: { name: n } });
+  log(`模板 ${n} 已删除`);
+}
+
+/** 导出模板 JSON（交付/备份载体；不含真实密钥，配置仅 ${NAME} 引用） */
+export async function exportTemplate(name?: string): Promise<{ name: string; version: number; note: string | null; files: TemplateFiles; filesHash: string; exportedAt: string }> {
+  const tpl = name ? await getTemplateByName(name) : await getCurrentTemplate();
+  if (!tpl) throw new Error("模板不存在，无法导出");
+  // hash 按导出内容重算：历史版本存的是写入前键序的旧 hash，与读回内容不一致；
+  // 重算后导出包自洽（导入方 saveTemplate 用同一算法，往返一致）
+  return { name: tpl.name, version: tpl.version, note: tpl.note, files: tpl.files, filesHash: templateHash(tpl.files), exportedAt: new Date().toISOString() };
+}
+
+/** 导入模板 JSON：校验 → 落库（同名追加新版本，异名建 v1） */
+export async function importTemplate(json: unknown, createdBy: string, name?: string): Promise<TemplateRow> {
+  if (json == null || typeof json !== "object") throw new Error("导入内容必须是 JSON 对象");
+  const j = json as Record<string, unknown>;
+  const files = (j.files ?? j) as TemplateFiles; // 兼容完整导出包（含 files）或直接传 files
+  const targetName = name ? sanitizeTemplateName(name) : j.name ? sanitizeTemplateName(j.name) : DEFAULT_TEMPLATE_NAME;
+  const note = typeof j.note === "string" ? j.note.slice(0, 200) : null;
+  return saveTemplate(files, note ?? `导入模板 ${targetName}`, createdBy, targetName);
 }
 
 /** 从某租户当前配置提取初始模板（首次建立模板的 seedFrom 基线） */
@@ -383,13 +504,15 @@ export interface BulkSyncResult {
   failed: Array<{ id: string; error: string }>;
 }
 
-/** 批量同步并记录各租户状态（OcTenantSync） */
+/** 批量同步并记录各租户状态（OcTenantSync）；templateName 缺省 = 活跃模板 */
 export async function syncTemplateBulk(
   tenantIds: string[],
   files: TemplateFiles,
   version: number,
   restart: ConfigRestartMode,
+  templateName?: string,
 ): Promise<BulkSyncResult> {
+  const tplName = templateName ? sanitizeTemplateName(templateName) : await activeTemplateName();
   const applied: string[] = [];
   const failed: BulkSyncResult["failed"] = [];
   for (const id of tenantIds) {
@@ -398,19 +521,19 @@ export async function syncTemplateBulk(
       applied.push(id);
       await prisma.ocTenantSync.upsert({
         where: { tenantId: id },
-        update: { templateVersion: version, status: "synced", detail: Prisma.DbNull, syncedAt: new Date() },
-        create: { tenantId: id, templateVersion: version, status: "synced", syncedAt: new Date() },
+        update: { templateName: tplName, templateVersion: version, status: "synced", detail: Prisma.DbNull, syncedAt: new Date() },
+        create: { tenantId: id, templateName: tplName, templateVersion: version, status: "synced", syncedAt: new Date() },
       });
     } catch (e) {
       failed.push({ id, error: errMsg(e) });
       await prisma.ocTenantSync.upsert({
         where: { tenantId: id },
-        update: { status: "failed", detail: { error: errMsg(e) } as object },
-        create: { tenantId: id, templateVersion: version, status: "failed", detail: { error: errMsg(e) } as object },
+        update: { templateName: tplName, status: "failed", detail: { error: errMsg(e) } as object },
+        create: { tenantId: id, templateName: tplName, templateVersion: version, status: "failed", detail: { error: errMsg(e) } as object },
       });
     }
   }
-  log(`模板 v${version} 批量同步完成：成功 ${applied.length}，失败 ${failed.length}`);
+  log(`模板 ${tplName} v${version} 批量同步完成：成功 ${applied.length}，失败 ${failed.length}`);
   return { applied, failed };
 }
 
@@ -494,6 +617,7 @@ export interface TenantSyncStatus {
   label: string;
   status: "synced" | "drifted" | "failed" | "pending";
   reason: string | null;
+  lastSyncedTemplateName: string | null;
   lastSyncedVersion: number | null;
   lastSyncedAt: string | null;
   checkedAt: string;
@@ -501,9 +625,13 @@ export interface TenantSyncStatus {
   diffs: ConfigDiff[];
 }
 
-/** 全租户对账：内容 diff 为唯一真相（版本号仅展示），结果回写 OcTenantSync */
-export async function computeSyncStatus(): Promise<{ template: TemplateRow | null; tenants: TenantSyncStatus[] }> {
-  const template = await getCurrentTemplate();
+/** 全租户对账：内容 diff 为唯一真相（版本号仅展示），结果回写 OcTenantSync；name/version 缺省 = 活跃模板最新版 */
+export async function computeSyncStatus(name?: string, version?: number): Promise<{ template: TemplateRow | null; tenants: TenantSyncStatus[] }> {
+  const template = version
+    ? await getTemplateByVersion(version, name)
+    : name
+      ? await getTemplateByName(name)
+      : await getCurrentTemplate();
   const tenants = await prisma.tenant.findMany({ select: { id: true, label: true }, orderBy: { createdAt: "asc" } });
   const out: TenantSyncStatus[] = [];
   for (const t of tenants) {
@@ -519,6 +647,7 @@ export async function computeSyncStatus(): Promise<{ template: TemplateRow | nul
           label: t.label || t.id,
           status: "failed",
           reason: `读取租户配置失败：${errMsg(e)}`,
+          lastSyncedTemplateName: row?.templateName ?? null,
           lastSyncedVersion: row?.templateVersion ?? null,
           lastSyncedAt: row?.syncedAt?.toISOString() ?? null,
           checkedAt: new Date().toISOString(),
@@ -557,6 +686,7 @@ export async function computeSyncStatus(): Promise<{ template: TemplateRow | nul
       label: t.label || t.id,
       status,
       reason,
+      lastSyncedTemplateName: row?.templateName ?? null,
       lastSyncedVersion: row?.templateVersion ?? null,
       lastSyncedAt: row?.syncedAt?.toISOString() ?? null,
       checkedAt: now.toISOString(),
@@ -619,7 +749,7 @@ export async function rollbackTenant(tenantId: string): Promise<{ restored: stri
     if ((await containerState(name)) === "running") {
       const { code, stderr } = await run("docker", ["restart", name], 90_000);
       if (code !== 0) throw new Error(`docker restart failed: ${stderr.slice(-300)}`);
-      await waitForGateway(resolveContainerIp(tenant), 18789, 90_000);
+      await waitForGateway(resolveContainerIp(tenant), 18789, 180_000);
       status = "restored+restarted";
     }
     log(`租户 ${tenantId} 已回滚：${restored.join(", ")}（${status}）`);

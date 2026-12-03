@@ -292,13 +292,15 @@ model SysLoginLog {
 /// 智能体配置出厂模板：唯一事实来源，版本化保存，同步下发到全部租户
 model AgentTemplate {
   id        Int      @id @default(autoincrement())
-  version   Int      @unique
+  name      String   @default("default") @db.VarChar(64) // 模板标识（多模板：按场景建，少而精）
+  version   Int // 版本线按 name 各自自增
   files     Json     // { openclaw: <管控字段集>, personas: { "AGENTS.md": "...", ... } }
   filesHash String   @map("files_hash") @db.VarChar(64)
   note      String?  @db.Text
   createdBy String   @map("created_by") @db.VarChar(191)
   createdAt DateTime @default(now()) @map("created_at")
 
+  @@unique([name, version])
   @@map("agent_template")
 }
 
@@ -363,6 +365,7 @@ model OcPackageInstall {
 model OcTenantSync {
   id              Int       @id @default(autoincrement())
   tenantId        String    @unique @map("tenant_id") @db.VarChar(191)
+  templateName    String    @default("default") @map("template_name") @db.VarChar(64) // 最后同步的模板标识
   templateVersion Int       @map("template_version")
   status          String    @db.VarChar(32) // synced | drifted | failed | pending
   detail          Json?     // 差异明细 / 失败原因

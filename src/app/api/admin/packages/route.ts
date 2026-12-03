@@ -8,25 +8,37 @@ import {
   createPackage,
   deletePackage,
   deliverPackages,
+  exportPackages,
   fillPendingPackages,
+  importPackages,
   listPackages,
   updatePackage,
 } from "@/lib/tenant/packages";
 
 /**
- * 标准插件/技能包清单（平台统一管控，2026-12-01）
- * GET  → { items, totalTenants }  清单 + 覆盖率
+ * 标准插件/技能包清单（平台统一管控，2026-12-01；2026-12-03 二期：导出导入）
+ * GET  → { items, totalTenants }  清单 + 覆盖率；?export=1 下载 packages.json
  * POST { action:
  *   "create",   kind, spec, displayName?, version?, note? }
  *   "update",   id, enabled? | displayName? | version? | note? }
  *   "delete",   id }
  *   "deliver",  ids: number[], targets: "all" | string[] }  → 运行中立即装 / 休眠记 pending
  *   "fill",     tenant }  → 手动触发某租户补装（运维兜底）
+ *   "import",   items: [...] }  → 逐条建（查重跳过），不触发下发
  * }
  */
-export async function GET() {
+export async function GET(request: Request) {
   try {
     await requireApiPermission("tenant:ext:list");
+    if (new URL(request.url).searchParams.get("export") === "1") {
+      const data = await exportPackages();
+      return new NextResponse(JSON.stringify(data, null, 2), {
+        headers: {
+          "Content-Type": "application/json; charset=utf-8",
+          "Content-Disposition": 'attachment; filename="packages.json"',
+        },
+      });
+    }
     const d = await listPackages();
     return NextResponse.json(d);
   } catch (e) {
@@ -50,6 +62,7 @@ export async function POST(request: Request) {
       enabled?: boolean;
       targets?: "all" | string[];
       tenant?: string;
+      items?: unknown;
     };
     const action = String(body.action || "");
     const user = await getCurrentUser().catch(() => null);
@@ -94,6 +107,10 @@ export async function POST(request: Request) {
       if (!tenant) throw new Error("缺少 tenant");
       result = await fillPendingPackages(tenant);
       desc = `标准清单补装 ${tenant}`;
+    } else if (action === "import") {
+      const d = await importPackages({ items: body.items }, user?.username ?? null);
+      result = d;
+      desc = `标准清单导入（新增 ${d.created} / 查重跳过 ${d.skipped} / 失败 ${d.failed.length}）`;
     } else {
       throw new Error("未知 action " + action);
     }

@@ -1082,7 +1082,7 @@ export async function ensureTenantFor(username: string): Promise<ProvisionState>
         await ensureNginxAttached(existing, nginxContainer);
       }
       await pruneLegacyModelsIfCatalogEmpty(existing);
-      await waitForGateway(resolveContainerIp(existing), 18789, 90_000);
+      await waitForGateway(resolveContainerIp(existing), 18789, 180_000);
       await ensureOwnerDisplayName(username);
       // 休眠租户记过的 pending 在此补装（含新建租户首次开通后的对齐）
       kickPackageFill(username);

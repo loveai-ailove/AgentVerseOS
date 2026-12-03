@@ -11,7 +11,10 @@ AI-Admin-System/                 # 部署根 = 管理端应用目录，全部资
 ├── .env.example                 # 环境变量模板（安装时生成 .env）
 ├── scripts/
 │   ├── apply-tenant-net-rules.mjs   # 宿主防火墙规则（随仓库交付，必需）
+│   ├── export-deployment.mjs    # 导出部署包（模板+清单 → assets/deployment/）
+│   ├── seed-deployment.mjs      # 新服务器导入部署包（幂等）
 │   └── ...                       # 迁移/诊断/种子脚本（运维辅助）
+├── assets/deployment/           # 部署包（template.json + packages.json，见 §12）
 ├── nginx/                       # 统一入口配置（provisioner 自动生成，勿手改）
 │   └── agentportal.conf
 └── tenants/<用户名>/             # 租户 state 卷（运行时生成，默认在应用目录内）
@@ -256,6 +259,11 @@ curl -s -b cookie.txt -H 'Content-Type: application/json' \
 > 随 mysqldump 一并备份。凭据库密文依赖 `PANEL_SECRET_KEY`，**恢复时必须沿用同一主密钥**，
 > 否则密文无法解密。
 
+> **搬库陷阱**：只搬数据库、不搬 `tenants/` 目录时，`oc_package_install` 仍记录 `installed`，
+> 但插件/技能产物文件实际不在 → 启动补装/下发会判「已装跳过」，租户缺能力。
+> 搬库必须连 `tenants/` 一起搬；做不到则先 `DELETE FROM oc_package_install;` 再重新下发清单。
+> 全新部署走 §12 部署包导入路径（空库 + 空 state），不受此影响。
+
 ## 9. 常用运维命令
 
 ```bash
@@ -307,8 +315,56 @@ rm -f .env && bash deploy/install.sh
 
 ```
 AI-Admin-System/     （完整目录；nginx/ 可为空，install.sh 会建；node_modules 可不带，
-                      install.sh 会 npm ci，需能访问 npm 源）
+                      install.sh 会 npm ci，需能访问 npm 源；assets/deployment/ 部署包
+                      随仓库交付，新服务器导入即得统一配置与清单，见 §12）
 ```
 
 > 一切运行资产（脚本/nginx 配置/租户卷）都在 AI-Admin-System/ 内统一管理，
 > 单目录即完整交付。
+
+## 12. 多模板管理与部署包（新服务器两步部署）
+
+### 12.1 多模板（2026-12-03 二期）
+
+模板按场景建（少而精，不按租户建）：`agent_template` 单表 + `name` 标识，版本线按 name 各自自增；
+当前活跃模板由 `oc_setting["agent_template.active"]` 指针决定（同 active_image 模式）。
+
+- **入口**：租户管理 → 智能体配置 → 页头「模板管理」区：模板下拉（含活跃标记）+
+  「设为当前 / 新建模板（从选中复制）/ 导入 JSON / 导出 JSON / 删除」。
+- **表单始终编辑活跃模板**：五个功能表单（模型/插件技能/MCP/智能体/容器）的「所有租户」模式
+  自动跟随活跃指针；编辑其它模板 = 先选中再「设为当前」。
+- **切换活跃 ≠ 自动同步租户**：切指针后对账显示 drifted，需到「配置同步」页显式「同步全部租户」（防误覆盖）。
+- **配置同步页可选模板/历史版本**：下拉选模板 + 版本（如切回 v6）后，对账与下发均按选中项；
+  每租户最近同步记录含模板名（`oc_tenant_sync.template_name`），避免跨模板同版本号混淆。
+- **导入/导出**：导出 JSON = `{name, version, note, files, filesHash, exportedAt}`（hash 按键序无关的
+  稳定序列化计算，往返一致）；导入经同一套 path 级校验，同名追加新版本、异名建 v1。
+  模板不含真实密钥（配置仅 `${NAME}` 引用，保存时强制校验）。
+
+### 12.2 部署包与两步部署
+
+交付包 = `assets/deployment/template.json` + `packages.json`（随仓库进 git，结构见该目录 README）。
+
+**源服务器导出**（配置变更后重新生成）：
+
+```bash
+node scripts/export-deployment.mjs     # 活跃模板最新版 + 全部清单 → assets/deployment/
+# 或管理端 UI：「智能体配置 → 导出 JSON」「标准清单 → 导出清单」
+```
+
+**新服务器部署**（前提：部署时容器通网——ClawHub 国内可达、npm 慢可达、git 源建议用 gitee）：
+
+```bash
+bash deploy/install.sh                 # 装系统（依赖/镜像/迁移/构建/服务）
+node scripts/seed-deployment.mjs       # 导入部署包（幂等）并设活跃模板
+```
+
+然后管理端两步下发 + 录 key：
+
+1. 「配置同步」→ 同步全部租户（管控字段 + 人设；per-tenant 字段不动）；
+2. 「标准清单」→ 勾选条目 → 下发全部（运行中立即装，休眠记 pending、下次启动自动补装，新租户开通即装）；
+3. 「凭据库」/「模型配置」录入 API Key（部署包不含密钥；`PANEL_SECRET_KEY` 新机重新生成，旧密文不可迁移）。
+
+seed 幂等语义：模板与同名最新版做键序无关的内容比对，一致跳过；清单按 kind+spec 查重跳过；
+重复执行不会堆版本。也可纯 UI 完成导入（「导入 JSON」/「导入清单」按钮），不依赖脚本。
+
+> 不做离线资产包：清单下发本身会从 ClawHub/npm/git 在线安装；离线环境需另行评估镜像内预置。

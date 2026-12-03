@@ -258,6 +258,35 @@ export interface PluginRow {
   hasConfig: boolean; // 有额外配置段（plugins.entries.<id>.config）
 }
 
+/**
+ * 容器启动后的数据库维护窗口（sqlite-maintenance 持锁）内，
+ * 容器内 openclaw CLI 会被挡下：退避自动重试，仍失败则给人话报错。
+ */
+function isSqliteMaintenanceError(stderr: string): boolean {
+  return /sqlite-maintenance|undergoing offline maintenance/i.test(stderr);
+}
+
+async function runContainerCli(
+  name: string,
+  cliArgs: string[],
+  timeoutMs: number,
+  friendlyFail: string,
+): Promise<{ code: number; stdout: string; stderr: string }> {
+  let r = await run("docker", ["exec", "--user", "node", name, ...cliArgs], timeoutMs);
+  let attempts = 0;
+  while (r.code !== 0 && isSqliteMaintenanceError(r.stderr) && attempts < 2) {
+    await new Promise((res) => setTimeout(res, 3000 * (attempts + 1)));
+    r = await run("docker", ["exec", "--user", "node", name, ...cliArgs], timeoutMs);
+    attempts++;
+  }
+  if (r.code !== 0 && isSqliteMaintenanceError(r.stderr)) {
+    throw new Error(
+      `${friendlyFail}：租户容器数据库正在维护（通常发生在容器刚启动后的几秒内），请稍后再点一次重试`,
+    );
+  }
+  return r;
+}
+
 export async function listPlugins(
   tenantId: string,
 ): Promise<{ container: string; running: boolean; plugins: PluginRow[] }> {
@@ -266,10 +295,11 @@ export async function listPlugins(
   if ((await containerState(name)) !== "running") {
     throw new Error("CONTAINER_NOT_RUNNING");
   }
-  const { code, stdout, stderr } = await run(
-    "docker",
-    ["exec", "--user", "node", name, "openclaw", "plugins", "list", "--json"],
+  const { code, stdout, stderr } = await runContainerCli(
+    name,
+    ["openclaw", "plugins", "list", "--json"],
     60_000,
+    "获取插件清单失败",
   );
   if (code !== 0) throw new Error(`获取插件清单失败: ${stderr.slice(-300)}`);
   const d = JSON.parse(stdout || "{}");
@@ -643,10 +673,11 @@ export async function listSkills(
   if ((await containerState(name)) !== "running") {
     throw new Error("CONTAINER_NOT_RUNNING");
   }
-  const { code, stdout, stderr } = await run(
-    "docker",
-    ["exec", "--user", "node", name, "openclaw", "skills", "--json"],
+  const { code, stdout, stderr } = await runContainerCli(
+    name,
+    ["openclaw", "skills", "--json"],
     60_000,
+    "获取技能清单失败",
   );
   if (code !== 0) throw new Error(`获取技能清单失败: ${stderr.slice(-300)}`);
   const d = JSON.parse(stdout || "{}");

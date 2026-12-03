@@ -145,6 +145,67 @@ export async function deletePackage(id: number): Promise<void> {
   await prisma.ocPackage.delete({ where: { id } });
 }
 
+/** 导出标准清单 JSON（交付/备份载体；不含安装状态，新服务器下发时重建） */
+export async function exportPackages(): Promise<{
+  items: Array<{ kind: PackageKind; spec: string; sourceType: string; displayName: string | null; version: string | null; note: string | null; enabled: boolean }>;
+  exportedAt: string;
+}> {
+  const rows = await prisma.ocPackage.findMany({ orderBy: [{ kind: "asc" }, { id: "asc" }] });
+  return {
+    items: rows.map((r) => ({
+      kind: r.kind === "skill" ? ("skill" as const) : ("plugin" as const),
+      spec: r.spec,
+      sourceType: r.sourceType,
+      displayName: r.displayName,
+      version: r.version,
+      note: r.note,
+      enabled: r.enabled,
+    })),
+    exportedAt: new Date().toISOString(),
+  };
+}
+
+/** 导入标准清单 JSON：逐条建（kind+spec 查重跳过）；不触发下发，装到容器需另点「下发全部」 */
+export async function importPackages(
+  json: unknown,
+  createdBy?: string | null,
+): Promise<{ created: number; skipped: number; failed: Array<{ spec: string; error: string }> }> {
+  if (json == null || typeof json !== "object") throw new Error("导入内容必须是 JSON 对象");
+  const items = (json as Record<string, unknown>).items;
+  if (!Array.isArray(items)) throw new Error("缺少 items 数组（清单内容）");
+  let created = 0;
+  let skipped = 0;
+  const failed: Array<{ spec: string; error: string }> = [];
+  for (const raw of items) {
+    const spec = raw != null && typeof raw === "object" ? String((raw as Record<string, unknown>).spec ?? "") : "?";
+    try {
+      if (raw == null || typeof raw !== "object") throw new Error("条目必须是对象");
+      const it = raw as Record<string, unknown>;
+      const kind = normalizeKind(it.kind);
+      const s = sanitizeSpec(it.spec);
+      const dup = await prisma.ocPackage.findUnique({ where: { kind_spec: { kind, spec: s } } });
+      if (dup) {
+        skipped += 1;
+        continue;
+      }
+      const row = await createPackage({
+        kind,
+        spec: s,
+        sourceType: it.sourceType,
+        displayName: it.displayName,
+        version: it.version,
+        note: it.note,
+        createdBy: createdBy ?? null,
+      });
+      if (it.enabled === false) await updatePackage(row.id, { enabled: false });
+      created += 1;
+    } catch (e) {
+      failed.push({ spec, error: errMsg(e).slice(0, 200) });
+    }
+  }
+  return { created, skipped, failed };
+}
+
 /** 单条安装 + 落库（不重启） */
 async function installOne(tenantId: string, p: { id: number; kind: string; spec: string }): Promise<{ ok: boolean; error?: string }> {
   const kind: PackageKind = p.kind === "skill" ? "skill" : "plugin";

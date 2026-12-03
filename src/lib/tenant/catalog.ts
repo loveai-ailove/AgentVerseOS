@@ -517,7 +517,7 @@ export async function applyModelsToTenant(tenantId: string, restart = true): Pro
         return "applied+recreated（已注入模型/凭据环境变量）";
       }
       await run("docker", ["restart", name], 90_000);
-      await waitForGateway(resolveContainerIp(tenant), 18789, 120_000);
+      await waitForGateway(resolveContainerIp(tenant), 18789, 180_000);
       return "applied+restarted";
     }
     return "applied（容器不在运行，未重启）";
