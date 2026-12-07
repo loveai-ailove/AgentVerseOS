@@ -624,10 +624,10 @@ async function syncNginxInternal(): Promise<void> {
   }
 
   // 2) 生成 nginx 配置
-  const conf = `# AgentVerseOS 统一入口（AI-Admin-System provisioner 自动生成，勿手改）
+  const conf = `# AgentVerseOS 统一入口（provisioner 自动生成，勿手改）
 # 拓扑（网络分段，2026-11-25 跨租户隔离修复）：
 #   员工浏览器 ──▶ :8890 (本容器)
-#     ├── /            → AI-Admin-System (Next 3001，经默认 bridge)：登录页/管理台/官方 UI 静态
+#     ├── /            → AgentVerseOS (Next 3001，经默认 bridge)：登录页/管理台/官方 UI 静态
 #     └── /oc/<tid>/   → auth_request 验 ticket → 注入员工身份 → 租户专属网络 oc-net-<tid>
 #                         的容器固定 IP:18789（租户互不可见；gateway 只信任 nginx 在本网的固定 IP）
 # 生成时间：${new Date().toISOString()}（共 ${tenants.length} 个租户）
@@ -646,7 +646,7 @@ map $http_upgrade $connection_upgrade {
 }
 
 upstream admin_next {
-    server 172.17.0.1:3001;   # 宿主上的 AI-Admin-System
+    server 172.17.0.1:3001;   # 宿主上的 AgentVerseOS 管理端
 }
 
 server {

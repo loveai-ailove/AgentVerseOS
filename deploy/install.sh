@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # =============================================================
-# AgentPortal 一键安装脚本（幂等，可重复执行）
+# AgentVerseOS 一键安装脚本（幂等，可重复执行）
 #
 # 用法（在应用目录下，或以应用目录为参数）：
 #   bash deploy/install.sh [应用目录]
@@ -23,7 +23,7 @@
 set -euo pipefail
 
 APP_DIR="$(cd "${1:-.}" && pwd)"
-[ -f "$APP_DIR/package.json" ] || { echo "错误：$APP_DIR 不是 AgentPortal 应用目录（缺少 package.json）"; exit 1; }
+[ -f "$APP_DIR/package.json" ] || { echo "错误：$APP_DIR 不是 AgentVerseOS 应用目录（缺少 package.json）"; exit 1; }
 HOME_DIR="$APP_DIR"                  # 部署根目录（AGENTPORTAL_HOME 默认值）= 应用目录自身
 DEPLOY_DIR="$APP_DIR/deploy"
 ADMIN_PORT="${ADMIN_PORT:-3001}"

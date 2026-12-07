@@ -6,7 +6,7 @@
  *   node set-allowed-origins.mjs --all --origin http://192.168.10.129:3001   # 扫 /home/ming/openclaw-tenants/*
  *
  * 幂等：origin 已存在则只重启；openclaw.json 写前自动备份 .bak-<ts>。
- * 新租户供给（AI-Admin-System tenant 模块）落地后，此脚本仅作存量迁移/应急用。
+ * 新租户供给（AgentVerseOS tenant 模块）落地后，此脚本仅作存量迁移/应急用。
  */
 import { promises as fs } from "node:fs";
 import path from "node:path";

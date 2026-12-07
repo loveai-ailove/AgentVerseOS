@@ -60,6 +60,7 @@ if (!chainExists("DOCKER-USER")) {
 // 租户网段来自 provisioner 维护的注册表镜像（sys_tenant 的 JSON 快照）
 const subnets = [];
 for (const p of [
+  path.join(ROOT, "AgentVerseOS", "poc", "tenants.json"),
   path.join(ROOT, "AI-Admin-System", "poc", "tenants.json"),
   path.join(ROOT, "poc", "tenants.json"),
 ]) {

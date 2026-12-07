@@ -1,11 +1,13 @@
-# AgentPortal 部署文档
+# AgentVerseOS 部署文档
 
-企业私有化部署：AI-Admin-System（管理端 + 统一登录）+ 每用户独立 OpenClaw 容器（租户）。
+企业私有化部署：AgentVerseOS（管理端 + 统一登录）+ 每用户独立 OpenClaw 容器（租户）。
 
-## 1. 目录结构（部署根 = 应用目录 AI-Admin-System/）
+> **命名说明**：产品正式名为 **AgentVerseOS**；部署标识符保留历史 `agentportal` 前缀（systemd 单元 `agentportal-admin`、nginx 容器 `agentportal-nginx`、环境变量 `AGENTPORTAL_HOME`、运行用户 `agentportal`），以兼容存量部署。
+
+## 1. 目录结构（部署根 = 应用目录 AgentVerseOS/）
 
 ```
-AI-Admin-System/                 # 部署根 = 管理端应用目录，全部资产统一在此
+AgentVerseOS/                   # 部署根 = 管理端应用目录，全部资产统一在此
 ├── deploy/install.sh            # 一键安装脚本（幂等）
 ├── deploy/*.service.tpl         # systemd 服务模板（安装时渲染实际路径）
 ├── .env.example                 # 环境变量模板（安装时生成 .env）
@@ -20,7 +22,7 @@ AI-Admin-System/                 # 部署根 = 管理端应用目录，全部资
 └── tenants/<用户名>/             # 租户 state 卷（运行时生成，默认在应用目录内）
 ```
 
-> 部署根可以放任意位置（如 `/opt/agentportal/AI-Admin-System`）。代码内无写死路径：
+> 部署根可以放任意位置（如 `/opt/agentportal/AgentVerseOS`）。代码内无写死路径：
 > 全部由 `AGENTPORTAL_HOME`（默认 = 应用目录自身）派生，可用环境变量覆盖
 > （`TENANT_STATE_ROOT` / `NGINX_CONF_PATH` / `NGINX_CONTAINER` 等，见 `.env.example`）。
 
@@ -123,7 +125,7 @@ systemctl restart agentportal-admin
 | nginx | `NGINX_CONTAINER` / `NGINX_CONF_PATH` | 入口容器名 / 配置文件路径 |
 | 账号 | `ALLOW_SELF_REGISTER` | 门户自注册开关 |
 
-完整注释见 `AI-Admin-System/.env.example`。
+完整注释见 `AgentVerseOS/.env.example`。
 
 ## 5. 架构与网络（勿手改的部分）
 
@@ -239,7 +241,7 @@ curl -s -b cookie.txt -H 'Content-Type: application/json' \
 
 1. 改 `.env` 的 `TENANT_IMAGE` 到新 tag，并 `docker pull` 该镜像（离线环境提前导入
    `dist-images/*.tar.gz`，install.sh 会自动 `docker load`）；
-2. 管理端：更新仓库代码后 `cd AI-Admin-System && bash deploy/install.sh`
+2. 管理端：更新仓库代码后 `cd AgentVerseOS && bash deploy/install.sh`
    （会重跑依赖/迁移/构建并重启服务）；
 3. 到管理端「镜像升级」页确认生效镜像 = 新 tag（该页会写入 `oc_setting.active_image`，
    之后新建租户也用它；若此处仍指向旧版本，仅改 `.env` 不会生效），再点「批量升级」
@@ -253,7 +255,7 @@ curl -s -b cookie.txt -H 'Content-Type: application/json' \
 - **数据库**：`docker exec admin-system-mysql mysqldump -uroot -p<PASSWORD> --single-transaction admin_system > backup.sql`
   （容器名以 `docker-compose.yml` 为准；若沿用旧库容器请替换为实际名称，如 `ai-admin-mysql`）
 - **租户数据**：整体打包 `tenants/` 目录（每个用户一个子目录，即其全部 state，含已装插件/技能）。
-- **配置**：`AI-Admin-System/.env` + `nginx/agentportal.conf`（后者可由租户列表重建）。
+- **配置**：`AgentVerseOS/.env` + `nginx/agentportal.conf`（后者可由租户列表重建）。
 
 > 标准清单（`oc_package` / `oc_package_install`）与凭据库（`oc_secret`）都在数据库中，
 > 随 mysqldump 一并备份。凭据库密文依赖 `PANEL_SECRET_KEY`，**恢复时必须沿用同一主密钥**，
@@ -314,12 +316,12 @@ rm -f .env && bash deploy/install.sh
 ## 11. 交付物清单（给客户的最小集）
 
 ```
-AI-Admin-System/     （完整目录；nginx/ 可为空，install.sh 会建；node_modules 可不带，
+AgentVerseOS/       （完整目录；nginx/ 可为空，install.sh 会建；node_modules 可不带，
                       install.sh 会 npm ci，需能访问 npm 源；assets/deployment/ 部署包
                       随仓库交付，新服务器导入即得统一配置与清单，见 §12）
 ```
 
-> 一切运行资产（脚本/nginx 配置/租户卷）都在 AI-Admin-System/ 内统一管理，
+> 一切运行资产（脚本/nginx 配置/租户卷）都在 AgentVerseOS/ 内统一管理，
 > 单目录即完整交付。
 
 ## 12. 多模板管理与部署包（新服务器两步部署）

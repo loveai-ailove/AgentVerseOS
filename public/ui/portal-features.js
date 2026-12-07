@@ -14,7 +14,7 @@
  *      rail"插件"入口移除，顶级 /plugins /skills 路由禁止直达）。
  *      其余全部隐藏；直接访问被隐藏设置路由时重定向到 /settings/appearance。
  *      调试(/debug)、日志(/logs)、用量(/usage) 为顶级路由，直接访问时重定向到首页。
- *      账号说明：平台统一登录走 AI-Admin-System，OpenClaw 侧无独立"账号"页，
+ *      账号说明：平台统一登录走 AgentVerseOS，OpenClaw 侧无独立"账号"页，
  *      个人资料页含身份+访问信息，已覆盖用户所说"个人资料/账号设置"。
  *   8) 页面内容裁剪（v5, 2026-11-26 用户定案，全部对照 2026.11.5 部署 bundle + zh/en locale 验证）：
  *      个人资料页：隐藏 访问权限(#settings-profile-access)、已关联账户(openclaw-model-accounts)、

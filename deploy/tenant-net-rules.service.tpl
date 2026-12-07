@@ -1,5 +1,5 @@
 [Unit]
-Description=AgentPortal tenant network isolation firewall (DOCKER-USER DROP rules)
+Description=AgentVerseOS tenant network isolation firewall (DOCKER-USER DROP rules)
 After=docker.service
 Wants=docker.service
 

@@ -1,5 +1,5 @@
 [Unit]
-Description=AgentPortal admin panel (Next.js)
+Description=AgentVerseOS admin panel (Next.js)
 After=network.target docker.service
 Wants=docker.service
 

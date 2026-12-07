@@ -80,9 +80,10 @@ async function firstReadable(...paths) {
       /* 尝试下一个 */
     }
   }
-  throw new Error("找不到 poc/tenants.json（AI-Admin-System/poc 或 AgentPortal/poc）");
+  throw new Error("找不到 poc/tenants.json（AgentVerseOS/poc 或 AI-Admin-System/poc 或 AgentPortal/poc）");
 }
 const registryPath = await firstReadable(
+  path.join(ROOT, "AgentVerseOS", "poc", "tenants.json"),
   path.join(ROOT, "AI-Admin-System", "poc", "tenants.json"),
   path.join(ROOT, "poc", "tenants.json"),
 );

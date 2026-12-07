@@ -92,11 +92,11 @@ export function envInt(name: string, fallback: number): number {
 
 /**
  * 部署根目录（AGENTPORTAL_HOME）：可放任意位置，默认 = 应用部署目录自身
- * （AI-Admin-System/），nginx/、scripts/、tenants/ 全部在应用目录内统一管理。其下约定布局：
+ * （AgentVerseOS/），nginx/、scripts/、tenants/ 全部在应用目录内统一管理。其下约定布局：
  *   <home>/nginx/agentportal.conf             统一入口配置（provisioner 自动生成）
  *   <home>/scripts/apply-tenant-net-rules.mjs 宿主防火墙规则脚本（随仓库交付）
  *   <home>/tenants/<用户名>/                  每租户 state 卷（TENANT_STATE_ROOT 可覆盖）
- * 注意：进程必须从应用目录（AI-Admin-System/）启动，默认值才正确。
+ * 注意：进程必须从应用目录（AgentVerseOS/）启动，默认值才正确。
  */
 export const AGENTPORTAL_HOME = env(
   "AGENTPORTAL_HOME",

@@ -1,4 +1,7 @@
-# AgentPortal · AI 管理端
+# AgentVerseOS · AI 管理端
+
+> **命名说明**：产品正式名为 **AgentVerseOS**。部署层面的历史标识符保留 `agentportal` 前缀以兼容存量部署：
+> systemd 单元 `agentportal-admin`、nginx 容器 `agentportal-nginx`、环境变量 `AGENTPORTAL_HOME`、运行用户 `agentportal`、配置文件 `nginx/agentportal.conf`。
 
 企业私有化 AI 门户：一套**管理端 + 统一登录入口**，为每个用户开通**独立的 OpenClaw 容器租户**，
 平台侧统一管控模型、配置、策略、凭据、插件与技能。
@@ -45,7 +48,7 @@ Docker Engine + Compose v2。生产部署前请先跑 [DEPLOY.md](./DEPLOY.md) �
 生产部署（推荐）：
 
 ```bash
-cd /opt/agentportal/AI-Admin-System
+cd /opt/agentportal/AgentVerseOS
 sudo bash deploy/install.sh    # 幂等：依赖 → .env → 迁移 → MySQL/nginx 容器 → systemd → build
 sudo -u agentportal vi .env    # 数据库密码、PANEL_SECRET_KEY、TENANT_PUBLIC_HOST（模型在后台「模型配置」添加）
 sudo systemctl restart agentportal-admin
@@ -69,7 +72,7 @@ npm run dev                    # http://localhost:3000
 ## 目录结构
 
 ```text
-AI-Admin-System/
+AgentVerseOS/
 ├── deploy/                     # install.sh + systemd 服务模板
 ├── nginx/agentportal.conf      # 统一入口配置（provisioner 自动生成，勿手改）
 ├── prisma/                     # schema.prisma + migrations/

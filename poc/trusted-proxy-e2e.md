@@ -1,4 +1,4 @@
-# AgentPortal trusted-proxy 全链路 E2E（POC 验证）
+# AgentVerseOS trusted-proxy 全链路 E2E（POC 验证）
 
 > 状态：✅ **已验证通过**（2026-11-24）。证据截图见 `poc-evidence/shot-trustproxy-*.png`。
 
@@ -10,7 +10,7 @@ Docker 容器（trusted-proxy 认证、设备自动批准）** 的全链路，�
 链路：
 ```
 员工浏览器 ──▶ nginx :8890
-  ├── /            → AI-Admin-System (Next :3001)：登录/管理台/官方 UI 静态(/ui)
+  ├── /            → AgentVerseOS (Next :3001)：登录/管理台/官方 UI 静态(/ui)
   └── /oc/<tid>/   → auth_request 验 ticket → 注入 x-forwarded-user → 租户容器 (trusted-proxy)
 ```
 登录 → handoff 签发短命 ticket(cookie) → 302 到 `/ui/index.html?gatewayUrl=ws://<站>/oc/<tid>/`
@@ -20,7 +20,7 @@ Docker 容器（trusted-proxy 认证、设备自动批准）** 的全链路，�
 
 | 组件 | 位置 | 说明 |
 |---|---|---|
-| nginx 配置 | `AgentPortal/nginx/agentportal.conf` | 统一入口、auth_request、身份注入 |
+| nginx 配置 | `AgentVerseOS/nginx/agentportal.conf` | 统一入口、auth_request、身份注入 |
 | handoff 签发 | `src/app/api/chat-handoff/route.ts` | 校验登录+租户权，签 HMAC ticket，302 |
 | ticket 模块 | `src/lib/auth/ticket.ts` | HMAC 签发/校验，TTL 120s，cookie `oc_ticket` |
 | nginx 验签端点 | `src/app/api/auth/ws-ticket-check/route.ts` | auth_request 子请求，回传 `X-OC-User` |
