@@ -7,6 +7,7 @@
  * 新服务器「两步部署」：install.sh 装完系统后跑本脚本写入模板与标准清单（并设活跃模板），
  * 再到管理端「配置同步 → 同步全部租户」+「标准清单 → 勾选下发」完成安装（容器需通网）。
  * API Key 不在部署包内（配置仅 ${NAME} 引用），需在凭据库/模型配置另行录入。
+ * 自研技能不随部署包分发：新服务器就绪后到管理端「技能导入」上传技能包（zip/tar.gz）即可。
  *
  * 用法：node scripts/seed-deployment.mjs [deploymentDir]
  *   deploymentDir 缺省 assets/deployment；两份 JSON 都不存在时直接跳过。
@@ -173,7 +174,7 @@ function main() {
   }
   seedTemplate();
   seedPackages();
-  console.log("完成。后续两步：① 管理端「配置同步」→ 同步全部租户；② 「标准清单」→ 勾选下发全部。API Key 另在凭据库/模型配置录入。");
+  console.log("完成。后续两步：① 管理端「配置同步」→ 同步全部租户；② 「标准清单」→ 勾选下发全部。自研技能在管理端「技能导入」上传。API Key 另在凭据库/模型配置录入。");
 }
 
 try {

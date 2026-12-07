@@ -585,6 +585,9 @@ export async function rebuildTenantImage(tenantId: string, image: string): Promi
   if (imgProbe.code !== 0) throw new Error(`镜像 ${image} 不存在：请先 docker pull ${image}（离线环境导入镜像包）后重试`);
   const name = resolveContainerName(tenant);
   const stateDir = await resolveStateDir(tenantId, stateRootDir());
+  // 自研技能源目录（只读挂载；与 createContainer 保持一致，2026-12-04）
+  const localSkillsDir = env("LOCAL_SKILLS_DIR", path.join(stateRootDir(), "local-skills"));
+  await fs.mkdir(localSkillsDir, { recursive: true });
   // 重建也是同样的坑：宿主运行用户 998 ≠ 容器内 node 1000，不授权则容器启动失败
   await fs.mkdir(stateDir, { recursive: true });
   await ensureContainerStateWritable(stateDir);
@@ -606,6 +609,7 @@ export async function rebuildTenantImage(tenantId: string, image: string): Promi
       "--network", tenantNetName(tenantId),
       "--ip", resolveContainerIp(tenant),
       "-v", `${stateDir}:/home/node/.openclaw`,
+      "-v", `${localSkillsDir}:/opt/local-skills:ro`,
       // 模型密钥 + 凭据库只经 env 注入，不落配置文件（2026-12-01）
       ...(await tenantEnvArgs()),
       image,

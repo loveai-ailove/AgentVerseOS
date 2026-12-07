@@ -35,4 +35,7 @@ node scripts/export-deployment.mjs            # 缺省导出活跃模板 + 全�
 node scripts/export-deployment.mjs . 办公场景  # 也可指定其它模板名
 ```
 
+> 自研技能不随部署包分发（版本由使用方自管）：新服务器就绪后，到管理端「技能导入」上传技能包
+> （zip / tar.gz，含 SKILL.md）即可入库并生成清单条目，再到「标准清单」下发到租户。
+
 > 权威存储仍是数据库；本目录 JSON 仅作交付/备份载体，不做文件双写。

@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Modal } from "@/components/ui/Modal";
 import { Pagination } from "@/components/ui/Pagination";
-import { adminFetch, downloadAdminJson } from "@/lib/tenant/api-client";
+import { adminFetch, downloadAdminJson, fmtBytes } from "@/lib/tenant/api-client";
 import { ALL_TENANTS, templateTenant, type TenantOpt } from "./TenantSelector";
 import { TenantToolsPanel } from "./TenantToolsPanel";
 import { TenantSecretManager } from "./TenantSecretManager";
@@ -78,6 +78,15 @@ interface DeliverResult {
   kind: "plugin" | "skill";
   error?: string;
 }
+/** 本地技能包（自研技能，2026-12-04） */
+interface LocalSkillRow {
+  slug: string;
+  name?: string;
+  version?: string;
+  files: number;
+  bytes: number;
+  mtime: string;
+}
 
 const PAGE_SIZE = 10;
 
@@ -137,9 +146,15 @@ export function TenantExtensionManager({ tenant }: { tenant: string }) {
   const [pkgSelected, setPkgSelected] = useState<Set<number>>(new Set());
   const [pkgBusy, setPkgBusy] = useState<string | null>(null);
   const [pkgTarget, setPkgTarget] = useState<string>("all");
+  const [pkgForce, setPkgForce] = useState(false);
   const pkgFileRef = useRef<HTMLInputElement>(null);
   const [pkgCustom, setPkgCustom] = useState("");
   const [deliverResult, setDeliverResult] = useState<{ summary: Record<string, number>; results: DeliverResult[] } | null>(null);
+  // 自研技能（local-skills，2026-12-04）
+  const [localSkills, setLocalSkills] = useState<LocalSkillRow[]>([]);
+  const [localSkillsDir, setLocalSkillsDir] = useState("");
+  const [localBusy, setLocalBusy] = useState<string | null>(null);
+  const localFileRef = useRef<HTMLInputElement>(null);
 
   // 配置编辑
   const [configItem, setConfigItem] = useState<Item | null>(null);
@@ -544,14 +559,14 @@ export function TenantExtensionManager({ tenant }: { tenant: string }) {
     const ids = [...pkgSelected];
     if (!ids.length) return;
     const tgt = pkgTarget === "all" ? `全部 ${pkgTotalTenants} 个租户` : pkgTarget;
-    if (!confirm(`将 ${ids.length} 项${pkgKind === "skill" ? "技能" : "插件"} 下发到 ${tgt}？\n运行中租户立即安装（插件整批重启一次），休眠租户记为待办、下次启动自动补装。`)) return;
+    if (!confirm(`将 ${ids.length} 项${pkgKind === "skill" ? "技能" : "插件"} 下发到 ${tgt}？\n运行中租户立即安装（插件整批重启一次），休眠租户记为待办、下次启动自动补装。${pkgForce ? "\n已勾选「强制」：已装条目也会重装（技能包更新 / 拉上游新版本）。" : "\n（未勾「强制」：已装且版本相同的条目会跳过）"}`)) return;
     setPkgBusy("deliver");
     setError("");
     setMsg("正在下发…（逐个租户串行安装，可能需要 1-3 分钟）");
     setDeliverResult(null);
     try {
       const d = await adminFetch<{ summary: Record<string, number>; results: DeliverResult[] }>("/api/admin/packages", {
-        body: { action: "deliver", ids, targets: pkgTarget === "all" ? "all" : [pkgTarget] },
+        body: { action: "deliver", ids, targets: pkgTarget === "all" ? "all" : [pkgTarget], force: pkgForce },
       });
       setDeliverResult({ summary: d.summary || {}, results: d.results || [] });
       setMsg(
@@ -626,6 +641,63 @@ export function TenantExtensionManager({ tenant }: { tenant: string }) {
       setError((e as Error).message);
     } finally {
       setPkgBusy(null);
+    }
+  };
+
+  // ---------- 自研技能（local-skills，2026-12-04） ----------
+  const loadLocalSkills = useCallback(async () => {
+    try {
+      const d = await adminFetch<{ items: LocalSkillRow[]; dir: string }>("/api/admin/local-skills");
+      setLocalSkills(d.items || []);
+      setLocalSkillsDir(d.dir || "");
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (view === "hub" && isAll && kind === "skills") void loadLocalSkills();
+  }, [view, isAll, kind, loadLocalSkills]);
+
+  const uploadLocalSkill = async (file: File) => {
+    setLocalBusy("upload");
+    setError("");
+    setMsg("");
+    try {
+      const fd = new FormData();
+      fd.append("file", file);
+      const r = await fetch("/api/admin/local-skills", { method: "POST", body: fd });
+      const d = (await r.json().catch(() => ({}))) as { slug?: string; version?: string; files?: number; error?: string };
+      if (!r.ok || !d.slug) throw new Error(d.error || `HTTP ${r.status}`);
+      await loadLocalSkills();
+      setMsg(
+        `自研技能 ${d.slug} 导入完成（${d.files ?? 0} 文件${d.version ? `，v${d.version}` : ""}）。` +
+          `容器挂载路径 /opt/local-skills/${d.slug}：点下方「加入标准清单」，再选中下发（强制）后对租户生效。`,
+      );
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setLocalBusy(null);
+    }
+  };
+
+  const addLocalToPackage = (s: LocalSkillRow) => {
+    void addToPackage(`/opt/local-skills/${s.slug}`, s.name || s.slug, s.version);
+  };
+
+  const removeLocalSkillRow = async (s: LocalSkillRow) => {
+    if (!confirm(`删除自研技能 ${s.slug}？\n宿主 <local-skills>/${s.slug} 的文件会被删除（不可恢复）；标准清单条目和已装到容器的副本不受影响，需自行清理。`)) return;
+    setLocalBusy("del:" + s.slug);
+    setError("");
+    setMsg("");
+    try {
+      await adminFetch("/api/admin/local-skills", { body: { action: "remove", slug: s.slug } });
+      await loadLocalSkills();
+      setMsg(`自研技能 ${s.slug} 已删除（宿主文件）`);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setLocalBusy(null);
     }
   };
 
@@ -1370,6 +1442,10 @@ export function TenantExtensionManager({ tenant }: { tenant: string }) {
                   >
                     {pkgBusy === "deliver" ? "下发中…" : `下发选中（${pkgSelected.size}）`}
                   </button>
+                  <label className="flex items-center gap-1.5 text-xs text-gray-500" title="技能包更新 / 拉上游新版本时使用：已装条目也会重装">
+                    <input type="checkbox" checked={pkgForce} onChange={(e) => setPkgForce(e.target.checked)} />
+                    强制
+                  </label>
                   <button
                     disabled={pkgBusy === "fill" || pkgTarget === "all"}
                     onClick={fillTargetTenant}
@@ -1465,11 +1541,13 @@ export function TenantExtensionManager({ tenant }: { tenant: string }) {
                           </div>
                         </td>
                         <td className="hidden px-4 py-2.5 text-xs text-gray-500 md:table-cell">
-                          <span className="text-emerald-600">已装 {p.stats.installed}</span>
-                          <span className="mx-1 text-gray-300">/</span>
+                          <span className="text-emerald-600">已装 {p.stats.installed}/{pkgTotalTenants}</span>
+                          <span className="mx-1 text-gray-300">·</span>
                           <span className={p.stats.pending ? "text-amber-600" : "text-gray-400"}>待办 {p.stats.pending}</span>
                           {p.stats.failed > 0 && <span className="ml-1 text-red-500">失败 {p.stats.failed}</span>}
-                          <span className="ml-1 text-gray-300">（共 {pkgTotalTenants}）</span>
+                          {pkgTotalTenants - p.stats.installed - p.stats.pending - p.stats.failed > 0 && (
+                            <span className="ml-1 text-gray-400">未覆盖 {pkgTotalTenants - p.stats.installed - p.stats.pending - p.stats.failed}</span>
+                          )}
                         </td>
                         <td className="px-4 py-2.5">
                           <span
@@ -1514,6 +1592,85 @@ export function TenantExtensionManager({ tenant }: { tenant: string }) {
                         {r.tenantId} · {r.spec} · {r.status === "failed" ? `失败：${r.error || "未知错误"}` : "休眠待办（下次启动补装）"}
                       </div>
                     ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {isAll && kind === "skills" && (
+            <div className="space-y-3 rounded-2xl bg-white p-4 shadow-sm ring-1 ring-gray-100">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div>
+                  <div className="text-sm font-semibold text-gray-800">自研技能（local-skills）</div>
+                  <div className="mt-0.5 text-xs text-gray-400">
+                    上传 zip/tar.gz 技能包（须含 SKILL.md）到宿主 {localSkillsDir || "<local-skills>/"}，容器只读挂载 /opt/local-skills；加入标准清单并下发（强制）后对租户生效。同名重新上传 = 更新版本。
+                  </div>
+                </div>
+                <button
+                  disabled={localBusy === "upload"}
+                  onClick={() => localFileRef.current?.click()}
+                  className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
+                >
+                  {localBusy === "upload" ? "导入中…" : "导入技能包"}
+                </button>
+                <input
+                  ref={localFileRef}
+                  type="file"
+                  accept=".zip,.tar.gz,.tgz,.tar"
+                  className="hidden"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    e.target.value = "";
+                    if (f) void uploadLocalSkill(f);
+                  }}
+                />
+              </div>
+              {localSkills.length === 0 ? (
+                <div className="rounded-xl border border-dashed border-gray-200 px-4 py-6 text-center text-sm text-gray-400">
+                  暂无自研技能：上传技能包（zip/tar.gz，顶层或唯一子目录含 SKILL.md）开始
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-sm">
+                    <thead>
+                      <tr className="border-b border-gray-100 text-xs text-gray-400">
+                        <th className="px-2 py-2 font-medium">名称</th>
+                        <th className="px-4 py-2 font-medium">容器路径</th>
+                        <th className="hidden px-4 py-2 font-medium md:table-cell">版本</th>
+                        <th className="hidden px-4 py-2 font-medium md:table-cell">规模</th>
+                        <th className="px-4 py-2 text-right font-medium">操作</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {localSkills.map((s) => (
+                        <tr key={s.slug} className="border-b border-gray-50 hover:bg-gray-50/50">
+                          <td className="px-2 py-2.5">
+                            <div className="font-medium text-gray-800">{s.name || s.slug}</div>
+                            <div className="font-mono text-xs text-gray-400">{s.slug}</div>
+                          </td>
+                          <td className="px-4 py-2.5 font-mono text-xs text-gray-500">/opt/local-skills/{s.slug}</td>
+                          <td className="hidden px-4 py-2.5 text-xs text-gray-500 md:table-cell">{s.version ? `v${s.version}` : "-"}</td>
+                          <td className="hidden px-4 py-2.5 text-xs text-gray-500 md:table-cell">{s.files} 文件 · {fmtBytes(s.bytes)}</td>
+                          <td className="px-4 py-2.5 text-right whitespace-nowrap">
+                            <button
+                              disabled={pkgBusy === "add:/opt/local-skills/" + s.slug}
+                              onClick={() => addLocalToPackage(s)}
+                              className="text-xs text-indigo-600 hover:underline disabled:opacity-50"
+                            >
+                              加入标准清单
+                            </button>
+                            <button
+                              disabled={localBusy === "del:" + s.slug}
+                              onClick={() => removeLocalSkillRow(s)}
+                              className="ml-3 text-xs text-red-600 hover:underline disabled:opacity-50"
+                            >
+                              删除
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
                 </div>
               )}
             </div>

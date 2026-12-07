@@ -241,7 +241,7 @@ type PkgLike = { id: number; kind: string; spec: string };
 async function installForTenant(
   tenantId: string,
   pkgs: PkgLike[],
-  opts: { recordPendingWhenStopped: boolean },
+  opts: { recordPendingWhenStopped: boolean; force?: boolean },
 ): Promise<DeliverResultItem[]> {
   const t = await prisma.tenant.findUnique({ where: { id: tenantId } });
   const base = (p: PkgLike, status: DeliverResultItem["status"], error?: string): DeliverResultItem => ({
@@ -264,7 +264,8 @@ async function installForTenant(
   const todo: PkgLike[] = [];
   for (const p of pkgs) {
     const e = cur.get(p.id);
-    if (e?.status === "installed" && e.spec === p.spec) {
+    // force=强制重装（技能包更新/上游新版本场景；2026-12-04）
+    if (!opts.force && e?.status === "installed" && e.spec === p.spec) {
       out.push(base(p, "skipped"));
       continue;
     }
@@ -312,6 +313,7 @@ async function installForTenant(
 export async function deliverPackages(
   packageIds: number[],
   targets: string[] | "all",
+  opts: { force?: boolean } = {},
 ): Promise<{ results: DeliverResultItem[]; tenants: number }> {
   const ids = [...new Set(packageIds.map((n) => Number(n)).filter((n) => Number.isInteger(n) && n > 0))];
   if (!ids.length) throw new Error("请选择要下发的条目");
@@ -328,7 +330,7 @@ export async function deliverPackages(
 
   const results: DeliverResultItem[] = [];
   for (const tenantId of tenantIds) {
-    const rows = await enqueue(tenantId, () => installForTenant(tenantId, pkgs, { recordPendingWhenStopped: true }));
+    const rows = await enqueue(tenantId, () => installForTenant(tenantId, pkgs, { recordPendingWhenStopped: true, force: opts.force }));
     results.push(...rows);
   }
   return { results, tenants: tenantIds.length };

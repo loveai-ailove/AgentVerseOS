@@ -410,6 +410,9 @@ async function createContainer(tenant: TenantRecord): Promise<void> {
   const stateRoot = env("TENANT_STATE_ROOT", defaultStateRoot());
   const nginxContainer = env("NGINX_CONTAINER", "agentportal-nginx");
   const stateDir = await resolveStateDir(tenantId, stateRoot);
+  // 自研技能源目录（只读挂载；标准清单中 sourceType=path 的自研技能条目指向容器内 /opt/local-skills/<技能名>）
+  const localSkillsDir = env("LOCAL_SKILLS_DIR", path.join(stateRoot, "local-skills"));
+  await fs.mkdir(localSkillsDir, { recursive: true });
   const containerIp = resolveContainerIp(tenant);
   const nginxIp = resolveNginxIp(tenant);
 
@@ -470,6 +473,7 @@ async function createContainer(tenant: TenantRecord): Promise<void> {
       "--network", tenantNetName(tenantId),
       "--ip", containerIp,
       "-v", `${stateDir}:/home/node/.openclaw`,
+      "-v", `${localSkillsDir}:/opt/local-skills:ro`,
       // 模型密钥 + 凭据库只经 env 注入，不落配置文件（2026-12-01）
       ...(await tenantEnvArgs()),
       image,

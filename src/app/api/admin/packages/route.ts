@@ -63,6 +63,7 @@ export async function POST(request: Request) {
       targets?: "all" | string[];
       tenant?: string;
       items?: unknown;
+      force?: boolean;
     };
     const action = String(body.action || "");
     const user = await getCurrentUser().catch(() => null);
@@ -98,10 +99,10 @@ export async function POST(request: Request) {
       result = { ok: true };
       desc = `标准清单删除条目 #${id}`;
     } else if (action === "deliver") {
-      const d = await deliverPackages(Array.isArray(body.ids) ? body.ids : [], body.targets === "all" ? "all" : Array.isArray(body.targets) ? body.targets : []);
+      const d = await deliverPackages(Array.isArray(body.ids) ? body.ids : [], body.targets === "all" ? "all" : Array.isArray(body.targets) ? body.targets : [], { force: !!body.force });
       const st = d.results.reduce<Record<string, number>>((m, r) => ((m[r.status] = (m[r.status] || 0) + 1), m), {});
       result = { ...d, summary: st };
-      desc = `标准清单下发 ${(body.ids || []).length} 项 → ${d.tenants} 个租户（装 ${st.installed || 0} / 待办 ${st.pending || 0} / 跳过 ${st.skipped || 0} / 失败 ${st.failed || 0}）`;
+      desc = `标准清单下发 ${(body.ids || []).length} 项 → ${d.tenants} 个租户（${body.force ? "强制重装" : "装 " + (st.installed || 0)} / 待办 ${st.pending || 0} / 跳过 ${st.skipped || 0} / 失败 ${st.failed || 0}）`;
     } else if (action === "fill") {
       const tenant = String(body.tenant || "").trim();
       if (!tenant) throw new Error("缺少 tenant");

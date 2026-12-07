@@ -1,6 +1,6 @@
 {
-  "name": "default",
-  "note": "「智能体设置」表单保存",
+  "name": "test",
+  "note": "从 default 复制",
   "files": {
     "openclaw": {
       "ui": {
@@ -89,5 +89,5 @@
     }
   },
   "filesHash": "fb5628896593f2983272cb5bbbfaa8bcb3a9eb4fde2bfe11a5ed7b3d130dd764",
-  "exportedAt": "2026-12-03T08:34:53.582Z"
+  "exportedAt": "2026-12-04T09:58:01.979Z"
 }
