@@ -1,5 +1,5 @@
 /*
- * portal-features.js — AgentVerseOS 员工端 UI 特性隐藏层（v14, 2026-12-02）
+ * portal-features.js — AgentVerseOS 员工端 UI 特性隐藏层（v17, 2026-12-07）
  *
  * 背景：员工端直接托管官方 OpenClaw Control UI。企业内场景按用户要求裁剪：
  *   1) 聊天页右上角：会话访问权限 / 详情 / 面板
@@ -228,6 +228,31 @@
  *      /templates /terminal /usage /workboard /worktrees /cloud-workers + /settings/* 其余项。
  *      本层只放行 ALLOWED_ROUTES（首页/会话/新建/自动化），其余一律重定向；
  *      服务端另有 nginx 302 兜底（provision.ts 模板），改配置后无需依赖 JS。
+ *
+ * v17(2026-12-07 用户定案) 两项变更（用户反馈：隐藏页面仍能经 + 菜单进入；
+ *      + 菜单的技能/插件应改成"引用"，不给用户管理能力）：
+ *   A) 补上 pushState 应用内导航漏洞。v14 路由白名单只盯 popstate（前进/后退）+ 整页
+ *      加载（nginx 302），但官方应用内导航（点菜单项/命令面板/侧栏链接）走
+ *      history.pushState/replaceState——不产生 HTTP 请求、不触发 popstate，+ 菜单
+ *      "管理 Skills"(data-value=manage-skills, href→/ui/skills)、"管理插件"(→/ui/plugins)
+ *      正是这么跳进隐藏页的。现在本脚本在 <head> defer 注入、先于 app 模块执行，
+ *      顶层即 patch history.pushState/replaceState：目标不在白名单 → 改写为
+ *      /settings/appearance（settings 系）或 /chat（其余），一次性覆盖所有应用内
+ *      导航来源（含官方以后新增的入口）。popstate 守卫 + nginx 302 保留不动。
+ *   B) + 菜单 技能/插件「管理」→「引用」（千问式）。
+ *      官方 bundle（chat-composer-plus-menu-content-*.js, 2026.11.5 已核对）：
+ *      Skills 视图列表项 data-value="skill:<key>"（点击=为本会话开关该技能=管理）；
+ *      插件(connectors=MCP 服务器，zh 标签"插件")视图列表项 data-value="server:<name>"
+ *      （点击=展开 per-tool 开关组，也是管理）；页脚 manage-skills / manage-plugins /
+ *      add-server 均为管理入口。v17 注入层处理：
+ *      1) tick 隐藏三个管理项 + 其前方分隔线（官方重渲染会恢复，tick 每帧重跑）；
+ *      2) document capture 阶段拦截 skill:/server:/tool: 项点击（capture 先于 app 的
+ *         目标处理器，preventDefault+stopPropagation 挡掉官方开关行为），改为向输入框
+ *         插入 "使用技能：<名> " / "使用插件：<名> " 引用文本 + 聚焦输入框 + 关菜单；
+ *      3) server 展开的子项（tool 开关组）只在展开后渲染——顶级点击已被拦截，
+ *         官方展开永不触发，子项天然不可达；
+ *      4) 发送后智能体看到"使用技能：xxx"即按名匹配 available_skills 加载对应技能
+ *         （OpenClaw 技能按名称/描述匹配，无需官方重建）。
  */
 (function () {
   "use strict";
@@ -473,6 +498,81 @@
     var target = p.indexOf("/settings") === 0 ? BASE + "/settings/appearance" : BASE + "/chat";
     window.history.replaceState({}, "", target);
     window.dispatchEvent(new PopStateEvent("popstate", { state: {} }));
+  }
+
+  // ---- v17(2026-12-07)：pushState/replaceState 补丁 —— 堵隐藏页的应用内导航口子 ----
+  // nginx 302 只拦整页加载；官方应用内导航走 history.pushState/replaceState（无 HTTP
+  // 请求、不触发 popstate），v14 守卫拦不到。本脚本 defer 注入 <head>，先于 app 的
+  // module 脚本执行，顶层 patch 后所有 in-app 导航（菜单/命令面板/侧栏/官方新功能）
+  // 都会经过这里；目标不在白名单即改写为兜底页，state 原样透传。
+  function patchHistoryNavigation() {
+    if (window.__pfHistoryPatched) return;
+    window.__pfHistoryPatched = true;
+    function wrap(method) {
+      var original = window.history[method];
+      if (typeof original !== "function") return;
+      window.history[method] = function (state, unused, url) {
+        try {
+          if (url != null && String(url).length > 0) {
+            var p = normPath(String(url));
+            if (!routeAllowed(p)) {
+              url = p.indexOf("/settings") === 0 ? BASE + "/settings/appearance" : BASE + "/chat";
+            }
+          }
+        } catch (err) {
+          /* 解析失败 → 原样交给原始函数 */
+        }
+        return original.call(this, state, unused, url);
+      };
+    }
+    wrap("pushState");
+    wrap("replaceState");
+  }
+  patchHistoryNavigation();
+
+  // ---- v17(2026-12-07)：+ 菜单 技能/插件「管理」→「引用」（千问式）----
+  // 隐藏三个管理入口（页脚 管理 Skills / 管理插件 / 添加 MCP 服务器）+ 其前方分隔线。
+  // 分隔线是 kind:content 项（无 data-value 属性），按"管理项的前一个兄弟节点"定位。
+  var PLUS_MANAGE_VALUES = Object.create(null);
+  PLUS_MANAGE_VALUES["manage-skills"] = 1;
+  PLUS_MANAGE_VALUES["manage-plugins"] = 1;
+  PLUS_MANAGE_VALUES["add-server"] = 1;
+
+  function applyPlusMenuTransform() {
+    var items = document.querySelectorAll('.agent-chat__capability-menu-panel [data-value]');
+    for (var i = 0; i < items.length; i++) {
+      var el = items[i];
+      var dv = el.getAttribute("data-value");
+      if (!PLUS_MANAGE_VALUES[dv] || el.getAttribute("data-portal-features")) continue;
+      hideEl(el, "plus-manage:" + dv);
+      var prev = el.previousElementSibling;
+      if (prev && !prev.hasAttribute("data-value")) hideEl(prev, "plus-manage-divider");
+    }
+  }
+
+  // 向 composer 输入框插入引用文本（在光标处），并通知框架刷新状态
+  function insertComposerReference(text) {
+    var ta = document.querySelector(".agent-chat__composer-combobox textarea") || document.querySelector("textarea");
+    if (!ta) return;
+    var v = ta.value || "";
+    var start = typeof ta.selectionStart === "number" ? ta.selectionStart : v.length;
+    var end = typeof ta.selectionEnd === "number" ? ta.selectionEnd : v.length;
+    ta.value = v.slice(0, start) + text + v.slice(end);
+    var pos = start + text.length;
+    try { ta.focus(); ta.setSelectionRange(pos, pos); } catch (err) { /* contenteditable 等不支持 setSelectionRange */ }
+    try {
+      ta.dispatchEvent(new InputEvent("input", { bubbles: true, cancelable: true, inputType: "insertText", data: text }));
+    } catch (err) {
+      ta.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+  }
+
+  // 关闭 + 菜单：优先点触发按钮（toggle 收起），兜底对面板发 Escape
+  function closePlusMenu() {
+    var trigger = document.querySelector('[aria-controls^="chat-composer-plus-"]');
+    if (trigger && typeof trigger.click === "function") { trigger.click(); return; }
+    var panel = document.querySelector(".agent-chat__capability-menu-panel");
+    if (panel) panel.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
   }
 
   // ---- v5(2026-11-26): 页面内容裁剪（个人资料 / 外观）----
@@ -814,6 +914,7 @@
       applyModelPickerTrim();
       applyDockTrim();
       applyIdentityMenuTrim();
+      applyPlusMenuTransform();
     });
   }
 
@@ -833,6 +934,25 @@
       syncActive();
       guardSettingsRoute();
     });
+    // v17：+ 菜单 技能/插件 项点击 → 「引用」进输入框（capture 先于 app 处理器，
+    // 挡掉官方 会话级开关 行为；详见 applyPlusMenuTransform 注释）
+    document.addEventListener("click", function (e) {
+      var t = e.target;
+      if (!t || typeof t.closest !== "function") return;
+      var item = t.closest('[data-value^="skill:"], [data-value^="server:"], [data-value^="tool:"]');
+      if (!item) return;
+      if (!item.closest(".agent-chat__capability-menu-panel")) return;
+      e.preventDefault();
+      e.stopPropagation();
+      var dv = item.getAttribute("data-value") || "";
+      var labelEl = item.querySelector(".oc-menu-item__label");
+      var name = labelEl ? String(labelEl.textContent || "").trim() : "";
+      if (!name) name = dv.slice(dv.indexOf(":") + 1);
+      if (!name) return;
+      var prefix = dv.indexOf("skill:") === 0 ? "使用技能：" : "使用插件：";
+      insertComposerReference(prefix + name + " ");
+      closePlusMenu();
+    }, true);
     if (document.body) {
       // rail 卸载/重挂（侧栏展开/收起切换）后 DOM 重建，自动补回注入按钮
       new MutationObserver(schedule).observe(document.body, { childList: true, subtree: true });

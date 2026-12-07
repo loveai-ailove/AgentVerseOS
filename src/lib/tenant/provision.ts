@@ -692,6 +692,42 @@ server {
         proxy_set_header Cookie $http_cookie;
     }
 
+    # ---------- control-ui 用户头像资源：/ui/api/users/<profileId>/avatar?v=<rev> ----------
+    # 与 /ui/avatar/ 同类问题（2026-12-07 修复）：presence 的 selfUser.avatarUrl 是带
+    # /ui 前缀的同源路径，不精确转给 Next 路由就会落到下面 location /ui/ 的 index.html
+    # 回退 → 浏览器 <img> 拿到 HTML，解析失败 → 个人资料页永远显示默认头像（头像其实
+    # 已写入租户 state 库）。Next 路由按 ticket/登录会话识别租户后读 user_profiles 表。
+    location ^~ /ui/api/users/ {
+        proxy_pass http://admin_next;
+        proxy_http_version 1.1;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Host $http_host;
+        proxy_set_header X-Forwarded-For $remote_addr;   # 重写而非追加：防 XFF 伪造
+        proxy_set_header Cookie $http_cookie;
+    }
+
+    # ---------- control-ui 外发媒体下载：/ui/api/chat/media/outgoing/<sessionKey>/<id>/(full|thumbnail) ----------
+    # 与 /ui/api/users/ 同类问题（2026-12-07 修复）：附件下载 URL 是带 /ui 前缀的同源
+    # 路径，不精确转就落到下面 location /ui/ 的 index.html 回退 → 浏览器把 HTML（约
+    # 42KB，状态码 200）当附件文件存盘（test1 PPT 下载事件：磁盘原文件 551KB 完好，
+    # 下载得到 42KB HTML → WPS 报「文件已损坏」）。Next 路由按 ticket/登录会话识别
+    # 租户后流式转发到该租户 gateway；mediaTicket 只在签发侧有效，多候选试探安全。
+    # buffering off：大文件（视频 GB 级）流式透传不落地。
+    location ^~ /ui/api/chat/media/ {
+        proxy_pass http://admin_next;
+        proxy_http_version 1.1;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Host $http_host;
+        proxy_set_header X-Forwarded-For $remote_addr;   # 重写而非追加：防 XFF 伪造
+        proxy_set_header Cookie $http_cookie;
+        proxy_buffering off;
+        proxy_request_buffering off;
+        proxy_read_timeout 600s;
+        proxy_send_timeout 600s;
+    }
+
     # ---------- 官方 UI（SPA）：刷新/直访深路由（如 /ui/chat/main）回退 index.html ----------
     # 官方 UI 是 history 路由，Next public/ 静态托管没有 SPA 回退，直接刷新会 404。
     # 策略：带扩展名的资产（js/css/font/图片）直通；其余 /ui/ 文档请求一律交给 index.html，
