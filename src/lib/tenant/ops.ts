@@ -21,6 +21,7 @@ import {
   resolveContainerName,
   resolveContainerIp,
   waitForGateway,
+  waitForGatewayResilient,
   resolveStateDir,
   stateRootDir,
   tenantNetName,
@@ -212,7 +213,7 @@ export async function tenantAction(tenantId: string, action: TenantAction): Prom
     // running → 直接重启
     const { code, stderr } = await run("docker", ["restart", name], 90_000);
     if (code !== 0) throw new Error(`docker restart failed: ${stderr.slice(-300)}`);
-    await waitForGateway(resolveContainerIp(tenant), 18789, 180_000);
+    await waitForGatewayResilient(name, resolveContainerIp(tenant), 18789, 180_000);
     log(`租户 ${tenantId} 已重启`);
     return "restarted";
   }
@@ -447,7 +448,7 @@ export async function saveTenantConfig(
     const { code, stderr } = await run("docker", ["restart", resolveContainerName(tenant)], 90_000);
     if (code !== 0) throw new Error(`docker restart failed: ${stderr.slice(-300)}`);
     // 探活 180s：实测带插件/MCP 的容器重启到 healthz 就绪可达 ~110s，90s 会误报失败
-    await waitForGateway(resolveContainerIp(tenant), 18789, 180_000);
+    await waitForGatewayResilient(resolveContainerName(tenant), resolveContainerIp(tenant), 18789, 180_000);
     log(`租户 ${tenantId} 配置已保存并重启`);
     return "saved+restarted";
   }

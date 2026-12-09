@@ -24,9 +24,11 @@ import {
   resolveContainerName,
   resolveContainerIp,
   waitForGateway,
+  waitForGatewayResilient,
   recoverGatewayLock,
   ensureContainerStateWritable,
 } from "./docker";
+import { templateHash } from "./template-hash";
 
 const log = (...a: unknown[]) => console.log("[catalog]", ...a);
 
@@ -461,6 +463,57 @@ export function checkNoPlaintextModelKey(openclaw: unknown): string | null {
   return null;
 }
 
+/**
+ * 把模型目录写进一份 openclaw 配置树（原地修改）：models 段 +
+ * agents.defaults.model.primary；目录为空（providers=null）时两段都删
+ * （2026-12-02 空目录语义）。模板镜像与租户下发共用，保证两处写出口径一致
+ * （2026-12-08：此前模板存旧快照、目录另走下发，对账永久漂移 + 同步会回滚模型）。
+ */
+export async function applyCatalogModelsToTree(
+  oc: Record<string, unknown>,
+  providers: { mode: string; providers: Record<string, unknown> } | null,
+  primary: string | null,
+): Promise<void> {
+  const agents = (oc.agents && typeof oc.agents === "object" ? oc.agents : {}) as Record<string, any>;
+  const defaults = (agents.defaults && typeof agents.defaults === "object" ? agents.defaults : {}) as Record<string, any>;
+  if (providers) {
+    oc.models = providers;
+    if (primary) defaults.model = { primary };
+    else delete defaults.model;
+  } else {
+    delete oc.models;
+    delete defaults.model;
+  }
+  agents.defaults = defaults;
+  oc.agents = agents;
+}
+
+/**
+ * 把当前模型目录镜像进全部模板（agent_template 表），同步刷新 filesHash。
+ * 模板的 models.providers / 主模型属管控路径，是「配置同步/对账」的比对基准，
+ * 但模型实际在「模型配置」页（oc_model）维护——不同步镜像的话，模板快照一旦
+ * 陈旧：① 对账永远漂移；② 「同步」会把旧模型打回租户。目录为空不触碰模板
+ * （与下发报错口径一致）。
+ */
+export async function mirrorCatalogIntoTemplates(): Promise<number> {
+  const providers = await buildProvidersFromCatalog();
+  if (!providers) return 0;
+  const primary = await defaultPrimaryModelFromCatalog();
+  const rows = await prisma.agentTemplate.findMany();
+  for (const row of rows) {
+    const files = (typeof row.files === "string" ? JSON.parse(row.files) : structuredClone(row.files)) as Record<string, unknown>;
+    const oc = (files.openclaw && typeof files.openclaw === "object" ? files.openclaw : {}) as Record<string, unknown>;
+    await applyCatalogModelsToTree(oc, providers, primary);
+    files.openclaw = oc;
+    await prisma.agentTemplate.update({
+      where: { id: row.id },
+      data: { files: files as object, filesHash: templateHash(files) },
+    });
+  }
+  log(`模型目录已镜像进 ${rows.length} 个模板`);
+  return rows.length;
+}
+
 // ---------- 目录下发 ----------
 
 /**
@@ -478,15 +531,14 @@ export async function applyModelsToTenant(tenantId: string, restart = true): Pro
   const raw = await fs.readFile(cfgPath, "utf8");
   const cur = JSON.parse(raw) as Record<string, unknown>;
   if (!cur.gateway) throw new Error("租户配置缺少 gateway 段，拒绝写入");
-  cur.models = providers;
-  // 模型段由平台目录托管（2026-12-02）：默认主模型、agent 级覆盖、fallbacks、
-  // 别名表与 modelPolicy 一律以目录为准重写。否则添加新模型后，旧的兜底模型
-  // （szr/Qwen3.8）可能仍从 entries/main 的旧主模型或残留引用里被调用/展示。
+  // 模型段由平台目录托管（2026-12-02）：models 段与默认主模型一律以目录为准重写，
+  // 与模板镜像（mirrorCatalogIntoTemplates）共用同一写出口径（2026-12-08）。
   const primary = await defaultPrimaryModelFromCatalog();
+  await applyCatalogModelsToTree(cur, providers, primary);
+  // agent 级覆盖/别名表/modelPolicy 清残留：否则旧主模型仍可能从 entries/main
+  // 的残留引用里被调用/展示（2026-12-02 原注释）。
   const agents = (cur.agents && typeof cur.agents === "object" ? cur.agents : {}) as Record<string, any>;
   const defaults = (agents.defaults && typeof agents.defaults === "object" ? agents.defaults : {}) as Record<string, any>;
-  if (primary) defaults.model = { primary };
-  else delete defaults.model;
   delete defaults.modelPolicy;
   delete defaults.models;
   const entries = (agents.entries && typeof agents.entries === "object" ? agents.entries : {}) as Record<string, any>;
@@ -517,7 +569,7 @@ export async function applyModelsToTenant(tenantId: string, restart = true): Pro
         return "applied+recreated（已注入模型/凭据环境变量）";
       }
       await run("docker", ["restart", name], 90_000);
-      await waitForGateway(resolveContainerIp(tenant), 18789, 180_000);
+      await waitForGatewayResilient(name, resolveContainerIp(tenant), 18789, 180_000);
       return "applied+restarted";
     }
     return "applied（容器不在运行，未重启）";
@@ -530,6 +582,8 @@ export async function applyModelsToAll(): Promise<{
   ok: number;
   failed: Array<{ tid: string; error: string }>;
 }> {
+  // 先镜像模板（2026-12-08）：模板模型段是同步/对账的基准，不下发就同步会回滚模型
+  await mirrorCatalogIntoTemplates();
   const tenants = await prisma.tenant.findMany({ where: { status: "ACTIVE" }, orderBy: { id: "asc" } });
   let ok = 0;
   const failed: Array<{ tid: string; error: string }> = [];
@@ -619,7 +673,7 @@ export async function rebuildTenantImage(tenantId: string, image: string): Promi
   if (code !== 0) throw new Error(`docker run failed: ${stderr.slice(-400)}`);
 
   await recoverGatewayLock(name);
-  await waitForGateway(resolveContainerIp(tenant), 18789, 180_000);
+  await waitForGatewayResilient(name, resolveContainerIp(tenant), 18789, 180_000);
 }
 
 // ---------- 镜像升级任务（进程内顺序执行，同时只允许一个）----------

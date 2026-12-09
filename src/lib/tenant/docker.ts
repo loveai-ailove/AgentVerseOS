@@ -286,3 +286,30 @@ export async function recoverGatewayLock(name: string): Promise<void> {
     await run("docker", ["exec", name, "openclaw", "gateway", "recover-lock", "--confirm", m[1]], 90_000);
   }
 }
+
+/**
+ * 网关探活 + 状态锁自愈（2026-12-08 t1 开通失败）：
+ * 前一次 docker stop/restart 可能把 gateway SIGKILL 掉（grace 超时），状态卷里残留状态锁；
+ * 新容器的 pid-ns 与锁不匹配，doctor 卡死在“等待旧 Gateway 释放状态”循环，
+ * 裸探活必然 180s 超时，登录/重启被报失败。
+ * 策略：先按常规等待（健康容器零开销）；仅超时才 recover-lock（锁干净则 no-op）
+ * → 重启容器 → 再等一次，仍失败才向上抛错。
+ */
+export async function waitForGatewayResilient(
+  name: string,
+  host: string,
+  port: number,
+  timeoutMs: number,
+): Promise<void> {
+  try {
+    await waitForGateway(host, port, timeoutMs);
+    return;
+  } catch (e) {
+    console.log(`[docker] ${name}: 探活超时（${errMsg(e)}），尝试状态锁自愈（recover-lock + 重启容器）`);
+    await recoverGatewayLock(name);
+    const r = await run("docker", ["restart", name], 90_000);
+    if (r.code !== 0) throw new Error(`自愈重启失败: ${r.stderr.slice(-300)}`);
+    await waitForGateway(host, port, timeoutMs);
+    console.log(`[docker] ${name}: 状态锁自愈成功`);
+  }
+}

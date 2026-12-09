@@ -13,7 +13,7 @@
  */
 import fsp from "node:fs/promises";
 import path from "node:path";
-import { run, containerState, waitForGateway, resolveStateDir, stateRootDir, resolveContainerName, resolveContainerIp } from "./docker";
+import { run, containerState, waitForGateway, waitForGatewayResilient, resolveStateDir, stateRootDir, resolveContainerName, resolveContainerIp } from "./docker";
 import { prisma } from "@/lib/prisma";
 
 export interface HubResultItem {
@@ -68,7 +68,7 @@ export async function restartTenant(tenantId: string): Promise<void> {
   const { code, stderr } = await run("docker", ["restart", name], 90_000);
   if (code !== 0) throw new Error(`容器重启失败: ${stderr.slice(-300)}`);
   const t = await prisma.tenant.findUnique({ where: { id: tenantId } });
-  if (t) await waitForGateway(resolveContainerIp(t), 18789, 180_000);
+  if (t) await waitForGatewayResilient(name, resolveContainerIp(t), 18789, 180_000);
 }
 
 /** ClawHub 搜索（容器需在线；query 为空 = 热门列表） */

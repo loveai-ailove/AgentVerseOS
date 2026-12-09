@@ -54,6 +54,7 @@ import {
   validateTenantIp,
   containerState,
   waitForGateway,
+  waitForGatewayResilient,
   resolveStateDir,
   recoverGatewayLock,
   ensureContainerStateWritable,
@@ -487,7 +488,7 @@ async function createContainer(tenant: TenantRecord): Promise<void> {
   // 全新租户无锁 → 输出无 --confirm hash → 跳过。
   await recoverGatewayLock(name);
 
-  await waitForGateway(containerIp, 18789, 180_000);
+  await waitForGatewayResilient(name, containerIp, 18789, 180_000);
 }
 
 /**
@@ -727,6 +728,28 @@ server {
         proxy_set_header X-Forwarded-For $remote_addr;   # 重写而非追加：防 XFF 伪造
         proxy_set_header Cookie $http_cookie;
         proxy_buffering off;
+        proxy_request_buffering off;
+        proxy_read_timeout 600s;
+        proxy_send_timeout 600s;
+    }
+
+    # ---------- control-ui 入站/工作区附件：/ui/__openclaw__/assistant-media ----------
+    # 与 /ui/api/chat/media/ 同类问题（2026-12-08 修复，方案已知问题 #10）：官方 UI
+    # 的附件可用性探测（meta=1，需 gateway operator 鉴权）与字节下载（HMAC
+    # mediaTicket）都按 data-openclaw-control-ui-base-path=/ui 拼成 /ui 前缀同源
+    # 路径，不精确转就落到下面 location /ui/ 的 index.html 回退 → 用户上传的文件
+    # chip 永远「不可用」。Next 路由按 ticket/登录会话识别租户后，经本 nginx 的
+    # /oc/<tid>/（auth_request 同一套边界）再进租户 gateway —— 不直连容器 IP
+    # （trusted-proxy 模式下宿主 veth 过不了 operator 鉴权，实测 401）。
+    location ^~ /ui/__openclaw__/assistant-media {
+        proxy_pass http://admin_next;
+        proxy_http_version 1.1;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Host $http_host;
+        proxy_set_header X-Forwarded-For $remote_addr;   # 重写而非追加：防 XFF 伪造
+        proxy_set_header Cookie $http_cookie;            # auth_request 验 ticket 靠它
+        proxy_buffering off;                             # 大文件（视频 GB 级）流式透传不落地
         proxy_request_buffering off;
         proxy_read_timeout 600s;
         proxy_send_timeout 600s;
@@ -1111,6 +1134,11 @@ export async function ensureTenantFor(username: string): Promise<ProvisionState>
         if (await containerHasTenantEnv(name)) {
           const r = await run("docker", ["start", name], 30_000);
           if (r.code !== 0) throw new Error(`docker start failed: ${r.stderr.slice(-300)}`);
+          // 状态锁自愈不在这里主动做：实测（2026-12-08 test1）容器 entrypoint 自带的
+          // 接管逻辑能在 ~10s 内自己清掉 stale 锁并正常启动；主动 recover-lock 反而有
+          // 小概率与自愈中的活心跳相撞（虽有 hash 新鲜度保护会拒绝，但无收益）。stale 锁
+          // 卡死场景（如 t1：docker stop SIGTERM+SIGKILL 残留）由下方
+          // waitForGatewayResilient 在 180s 探活失败后自动 recover-lock + 重启兑底。
         } else {
           await createContainer(existing);
         }
@@ -1122,7 +1150,7 @@ export async function ensureTenantFor(username: string): Promise<ProvisionState>
         await ensureNginxAttached(existing, nginxContainer);
       }
       await pruneLegacyModelsIfCatalogEmpty(existing);
-      await waitForGateway(resolveContainerIp(existing), 18789, 180_000);
+      await waitForGatewayResilient(name, resolveContainerIp(existing), 18789, 180_000);
       await ensureOwnerDisplayName(username);
       // 休眠租户记过的 pending 在此补装（含新建租户首次开通后的对齐）
       kickPackageFill(username);
