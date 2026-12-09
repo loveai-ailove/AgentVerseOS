@@ -169,7 +169,7 @@ function seedPackages() {
 
 function main() {
   if (!fs.existsSync(dir)) {
-    console.log(`部署包目录 ${dir} 不存在，跳过（交付包 = template.json + packages.json，见 DEPLOY.md §12）`);
+    console.log(`部署包目录 ${dir} 不存在，跳过（交付包 = template.json + packages.json，见 README.md §8.2）`);
     return;
   }
   seedTemplate();
