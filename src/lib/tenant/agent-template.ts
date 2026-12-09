@@ -18,7 +18,6 @@
  * 底层复用：saveTenantConfig（.pre-edit 备份 + chown + restart + healthz 探活），
  * 人设写入沿用 savePersona 的备份/属主模式。
  */
-import crypto from "node:crypto";
 import { Prisma } from "@/generated/prisma/client";
 import fsp from "node:fs/promises";
 import path from "node:path";
@@ -32,13 +31,21 @@ import {
   resolveStateDir,
   stateRootDir,
   waitForGateway,
+  waitForGatewayResilient,
 } from "./docker";
 import { loadTenantConfig, saveTenantConfig, type ConfigRestartMode } from "./ops";
 import { getToolPolicy } from "./tool-catalog";
 import type { AgentSettingsInput, McpServerInput } from "./agent-config";
 import { normalizeMcpServers } from "./agent-config";
 import { normalizeAvatarValue } from "./avatar";
-import { checkNoPlaintextModelKey } from "./catalog";
+import { stable, eq, templateHash } from "./template-hash";
+export { stable, eq, templateHash } from "./template-hash";
+import {
+  applyCatalogModelsToTree,
+  buildProvidersFromCatalog,
+  checkNoPlaintextModelKey,
+  defaultPrimaryModelFromCatalog,
+} from "./catalog";
 
 const log = (...a: unknown[]) => console.log("[agent-template]", ...a);
 
@@ -66,6 +73,8 @@ export const MANAGED_PATHS: ManagedPath[] = [
   { path: "agents.defaults.model.primary", label: "主模型", type: "string" },
   { path: "agents.entries.main.identity", label: "智能体身份", type: "object" },
   { path: "agents.defaults.compaction", label: "上下文压缩", type: "object" },
+  // 媒体大小上限：入站上传准入与出站 MEDIA 暂存共用（未设置时 gateway 默认 上传 20MB / 回传 5MB）
+  { path: "agents.defaults.mediaMaxMb", label: "媒体大小上限", type: "number" },
   { path: "models.providers", label: "模型 Providers", type: "object" },
   { path: "tools.profile", label: "工具预设", type: "string" },
   { path: "tools.allow", label: "工具白名单", type: "string[]" },
@@ -145,19 +154,6 @@ function deletePath(obj: Record<string, unknown>, p: string): void {
   delete (cur as Record<string, unknown>)[keys[keys.length - 1]];
 }
 
-/** 递归排序对象键（MySQL JSON 列读回后键序与写入时不同，比较必须与键序无关） */
-function stable(v: unknown): unknown {
-  if (Array.isArray(v)) return v.map(stable);
-  if (v != null && typeof v === "object") {
-    const o: Record<string, unknown> = {};
-    for (const k of Object.keys(v).sort()) o[k] = stable((v as Record<string, unknown>)[k]);
-    return o;
-  }
-  return v;
-}
-
-const eq = (a: unknown, b: unknown) => JSON.stringify(stable(a)) === JSON.stringify(stable(b));
-
 /** 只接受纯对象（数组/null 返回 null），用于键级合并语义 */
 function asRecord(v: unknown): Record<string, unknown> | null {
   return v != null && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
@@ -226,12 +222,6 @@ export function validateTemplateFiles(files: unknown): string[] {
     }
   }
   return errs;
-}
-
-/** 模板内容 hash：按键序无关的稳定序列化计算（MySQL JSON 列读回键序与写入不同，
- * 否则导出→导入往返 hash 不一致，seed 幂等查重会失效） */
-export function templateHash(files: TemplateFiles): string {
-  return crypto.createHash("sha256").update(JSON.stringify(stable(files))).digest("hex");
 }
 
 // ---------- 模板 CRUD（AgentTemplate 表） ----------
@@ -315,6 +305,16 @@ export async function listTemplateNames(): Promise<TemplateNameRow[]> {
 export async function saveTemplate(files: TemplateFiles, note: string | null, createdBy: string, name?: string): Promise<TemplateRow> {
   const errs = validateTemplateFiles(files);
   if (errs.length) throw new Error(`模板校验失败：${errs.join("；")}`);
+  // 模型段是平台模型目录的镜像（2026-12-08）：手工编辑/导入/租户提取不允许产生
+  // 漂移，一律以目录为准整体覆盖（空目录 = 无模型段）。否则模板里的陈旧快照会在
+  // 「配置同步」时把旧模型打回租户，对账也会永远报漂移。
+  {
+    const oc = (files.openclaw ?? {}) as Record<string, unknown>;
+    const providers = await buildProvidersFromCatalog();
+    const primary = providers ? await defaultPrimaryModelFromCatalog() : null;
+    await applyCatalogModelsToTree(oc, providers, primary);
+    files.openclaw = oc;
+  }
   const n = name ? sanitizeTemplateName(name) : await activeTemplateName();
   const data = { files: files as object, filesHash: templateHash(files), note, createdBy };
   const r = await prisma.agentTemplate.upsert({
@@ -701,7 +701,7 @@ export async function rollbackTenant(tenantId: string): Promise<{ restored: stri
     if ((await containerState(name)) === "running") {
       const { code, stderr } = await run("docker", ["restart", name], 90_000);
       if (code !== 0) throw new Error(`docker restart failed: ${stderr.slice(-300)}`);
-      await waitForGateway(resolveContainerIp(tenant), 18789, 180_000);
+      await waitForGatewayResilient(name, resolveContainerIp(tenant), 18789, 180_000);
       status = "restored+restarted";
     }
     log(`租户 ${tenantId} 已回滚：${restored.join(", ")}（${status}）`);
@@ -809,6 +809,7 @@ export async function getTemplateAgentSettings(): Promise<{
     primaryModel: string;
     webSearchEnabled: boolean | null;
     webFetchEnabled: boolean | null;
+    mediaMaxMb: number | null;
     toolPolicy: { profile: string | null; alsoAllow: string[]; deny: string[]; allow: string[] };
   };
   persona: TemplatePersonaRow[];
@@ -818,6 +819,7 @@ export async function getTemplateAgentSettings(): Promise<{
   const id = (getPath(oc, "agents.entries.main.identity") ?? {}) as Record<string, unknown>;
   const ws = getPath(oc, "tools.web.search.enabled");
   const wf = getPath(oc, "tools.web.fetch.enabled");
+  const mm = getPath(oc, "agents.defaults.mediaMaxMb");
   return {
     settings: {
       identity: {
@@ -831,6 +833,7 @@ export async function getTemplateAgentSettings(): Promise<{
       primaryModel: String(getPath(oc, "agents.defaults.model.primary") ?? ""),
       webSearchEnabled: typeof ws === "boolean" ? ws : null,
       webFetchEnabled: typeof wf === "boolean" ? wf : null,
+      mediaMaxMb: typeof mm === "number" && Number.isFinite(mm) ? mm : null,
       toolPolicy: getToolPolicy(oc),
     },
     persona: TEMPLATE_PERSONA_FILES.map((name) => ({
@@ -881,6 +884,15 @@ export async function saveTemplateAgentSettings(
     if (input.webFetchEnabled !== undefined) {
       if (input.webFetchEnabled === null) deletePath(oc, "tools.web.fetch.enabled");
       else setPath(oc, "tools.web.fetch.enabled", input.webFetchEnabled);
+    }
+    if (input.mediaMaxMb !== undefined) {
+      if (input.mediaMaxMb === null) deletePath(oc, "agents.defaults.mediaMaxMb");
+      else {
+        if (!Number.isInteger(input.mediaMaxMb) || input.mediaMaxMb < 1 || input.mediaMaxMb > 512) {
+          throw new Error("媒体大小上限需为 1-512 的整数（MB）");
+        }
+        setPath(oc, "agents.defaults.mediaMaxMb", input.mediaMaxMb);
+      }
     }
 
     if (input.toolPolicy) {

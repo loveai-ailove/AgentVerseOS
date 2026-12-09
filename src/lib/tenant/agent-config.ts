@@ -116,6 +116,8 @@ export interface AgentSettings {
   primaryModel: string; // 空 = 跟随平台默认
   webSearchEnabled: boolean | null; // null = 未显式设置（运行时默认开）
   webFetchEnabled: boolean | null;
+  /** 媒体大小上限 MB（agents.defaults.mediaMaxMb）；null = 未设置，沿用 gateway 默认 */
+  mediaMaxMb: number | null;
   toolPolicy: {
     profile: string | null; // minimal/coding/messaging/full | null(=custom 或未设)
     alsoAllow: string[];
@@ -129,6 +131,8 @@ export type AgentSettingsInput = {
   primaryModel?: string;
   webSearchEnabled?: boolean | null;
   webFetchEnabled?: boolean | null;
+  /** 媒体大小上限 MB（写 agents.defaults.mediaMaxMb）；null = 删除该字段，回落 gateway 默认 */
+  mediaMaxMb?: number | null;
   /** 工具策略（照搬 OpenClaw profile 语义）；不传 = 不动 */
   toolPolicy?: {
     profile?: string | null;
@@ -152,6 +156,11 @@ export async function getAgentSettings(tenantId: string): Promise<AgentSettings>
     primaryModel: main.model?.primary ?? "",
     webSearchEnabled: typeof web.search?.enabled === "boolean" ? web.search.enabled : null,
     webFetchEnabled: typeof web.fetch?.enabled === "boolean" ? web.fetch.enabled : null,
+    mediaMaxMb:
+      typeof config?.agents?.defaults?.mediaMaxMb === "number" &&
+      Number.isFinite(config.agents.defaults.mediaMaxMb)
+        ? (config.agents.defaults.mediaMaxMb as number)
+        : null,
     toolPolicy: getToolPolicy(config),
   };
 }
@@ -209,6 +218,18 @@ export async function saveAgentSettings(
     }
   }
   if (Object.keys(web).length === 0) delete tools.web;
+
+  // 媒体大小上限（agents.defaults.mediaMaxMb）：同时约束员工上传附件准入与智能体回传暂存；
+  // null = 删除该字段，回落 gateway 默认（上传约 20MB、回传约 5MB）
+  if (input.mediaMaxMb !== undefined) {
+    if (input.mediaMaxMb === null) {
+      if (agents.defaults) delete agents.defaults.mediaMaxMb;
+      if (agents.defaults && Object.keys(agents.defaults).length === 0) delete agents.defaults;
+    } else {
+      ((agents.defaults ??= {}) as Record<string, unknown>).mediaMaxMb = input.mediaMaxMb;
+    }
+    if (Object.keys(agents).length === 0) delete config.agents;
+  }
 
   if (input.toolPolicy) {
     const p = input.toolPolicy;

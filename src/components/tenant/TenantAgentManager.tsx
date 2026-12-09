@@ -15,6 +15,7 @@ interface ModelOpt {
 interface Settings {
   identity: { name: string; emoji: string; theme: string; avatar: string };
   primaryModel: string;
+  mediaMaxMb: number | null;
 }
 interface PersonaFile {
   file: string;
@@ -42,6 +43,7 @@ export function TenantAgentManager({ tenant }: { tenant: string }) {
   const [tab, setTab] = useState<"persona" | "identity">("persona");
 
   const [settings, setSettings] = useState<Settings | null>(null);
+  const [mediaInput, setMediaInput] = useState<string>("");
   const [logoAvatar, setLogoAvatar] = useState(FALLBACK_LOGO_AVATAR);
   const [persona, setPersona] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(false);
@@ -75,10 +77,11 @@ export function TenantAgentManager({ tenant }: { tenant: string }) {
     setError("");
     setMsg("");
     try {
-      const d = await adminFetch<{ settings: { identity: Settings["identity"]; primaryModel: string }; persona: PersonaFile[]; agentLogoAvatar?: string }>(
+      const d = await adminFetch<{ settings: { identity: Settings["identity"]; primaryModel: string; mediaMaxMb?: number | null }; persona: PersonaFile[]; agentLogoAvatar?: string }>(
         `/api/admin/tenants/agents?tenant=${encodeURIComponent(effTenant)}&withPersona=1`,
       );
-      setSettings({ identity: d.settings.identity, primaryModel: d.settings.primaryModel });
+      setSettings({ identity: d.settings.identity, primaryModel: d.settings.primaryModel, mediaMaxMb: d.settings.mediaMaxMb ?? null });
+      setMediaInput(d.settings.mediaMaxMb != null ? String(d.settings.mediaMaxMb) : "");
       if (d.agentLogoAvatar) setLogoAvatar(d.agentLogoAvatar);
       const p: Record<string, string> = {};
       for (const f of d.persona) p[f.file] = f.content ?? "";
@@ -97,12 +100,18 @@ export function TenantAgentManager({ tenant }: { tenant: string }) {
 
   const save = async () => {
     if (!settings) return;
+    const rawMedia = mediaInput.trim();
+    const mediaMaxMb = rawMedia === "" ? null : Number(rawMedia);
+    if (mediaMaxMb !== null && (!Number.isInteger(mediaMaxMb) || mediaMaxMb < 1 || mediaMaxMb > 512)) {
+      setError("媒体大小上限需填 1-512 的整数（MB），或留空用默认");
+      return;
+    }
     setSaving(true);
     setError("");
     setMsg("");
     try {
       // 只提交本页字段（工具策略/联网已并入「插件 & 技能」页统一管理）
-      const payload = { identity: settings.identity, primaryModel: settings.primaryModel };
+      const payload = { identity: settings.identity, primaryModel: settings.primaryModel, mediaMaxMb };
       if (isAll) {
         // 「所有租户」= 模板修改模式：写模板对应段（覆盖保存，不碰容器）
         const d = await adminFetch<{ status: string; template?: { name: string } }>(
@@ -338,6 +347,33 @@ export function TenantAgentManager({ tenant }: { tenant: string }) {
                   <p className="mt-1 text-xs text-gray-400">
                     当前值 {settings.primaryModel ? `：${settings.primaryModel}` : "（跟随平台默认）"}。模型目录在「模型管理」页维护。
                   </p>
+                </div>
+                <div className="border-t border-gray-100 pt-4 sm:col-span-2">
+                  <div className="mb-2 text-xs font-medium text-gray-600">运行限制</div>
+                  <div className="flex flex-wrap items-end gap-3">
+                    <div>
+                      <label className="mb-1 block text-xs text-gray-500">媒体大小上限（MB）</label>
+                      <input
+                        value={mediaInput}
+                        onChange={(e) => setMediaInput(e.target.value)}
+                        placeholder="留空 = 用默认"
+                        inputMode="numeric"
+                        className="w-40 rounded-lg border border-gray-200 px-3 py-2 text-sm"
+                      />
+                    </div>
+                    <div className="pb-2 text-xs text-gray-400">
+                      已保存：{settings.mediaMaxMb === null ? "未设置（用默认）" : `${settings.mediaMaxMb}MB`}
+                    </div>
+                  </div>
+                  <p className="mt-2 max-w-2xl text-xs leading-5 text-gray-400">
+                    留空 = 不写这条配置，沿用 gateway 默认：员工端单个附件上传上限约 <b>20MB</b>，智能体回传/生成的文件暂存上限 <b>5MB</b>（超过会发送失败）。
+                    填写后两者同时按此值生效（1-512 的整数）。保存后按下方重启策略生效。
+                  </p>
+                  {isAll && (
+                    <p className="mt-1 max-w-2xl text-xs leading-5 text-amber-600">
+                      模板里留空并同步后，租户已有的该项配置会被删除（回到默认），属预期行为。
+                    </p>
+                  )}
                 </div>
               </div>
             )}
