@@ -313,3 +313,43 @@ export async function waitForGatewayResilient(
     console.log(`[docker] ${name}: 状态锁自愈成功`);
   }
 }
+
+/**
+ * 技能依赖共享目录：宿主 <local-skills>/_deps/python，随 local-skills 只读挂载进容器
+ * （provision.ts / catalog.ts 的 docker run -v ...:/opt/local-skills:ro），不打进镜像。
+ */
+export const CONTAINER_SKILL_DEPS_DIR = "/opt/local-skills/_deps/python";
+
+/**
+ * 租户依赖环境对齐（幂等，2026-12-10）。租户容器的每次创建、启动、唤醒都调用：
+ *  1. 检查容器是否挂载了 /opt/local-skills。早于自研技能挂载功能创建的容器没有这个挂载，
+ *     而 Docker 挂载无法用 docker exec 补上，只能重建容器，这里只告警。
+ *  2. 写入技能依赖路径文件 skill-deps.pth。
+ * Python 启动时读取用户包目录下的 .pth 文件，把其中一行路径加入模块搜索范围，
+ * 技能脚本无需改写即可 import 宿主机共享目录里的依赖包。
+ * 不用环境变量的原因：实测 OpenClaw 执行命令时会清掉 PYTHONPATH。
+ * .pth 落在容器可写层（不在 state 卷），容器重建即丢，所以每次都要对齐；
+ * 覆盖写同一行，可重复执行；依赖目录不存在时 Python 自动忽略该行。
+ * 失败只记日志，不影响容器开通/镜像升级/登录。
+ */
+export async function ensureTenantDependencies(name: string): Promise<void> {
+  const script =
+    `grep -qs ' /opt/local-skills ' /proc/self/mountinfo || exit 3; ` +
+    `S="$(python3 -c 'import site; print(site.getusersitepackages())')" && ` +
+    `mkdir -p "$S" && echo ${CONTAINER_SKILL_DEPS_DIR} > "$S/skill-deps.pth"`;
+  const warn = (why: string) => console.warn(`[docker] ${name}: 技能依赖路径文件未写入（不影响容器运行）: ${why}`);
+  try {
+    const r = await run("docker", ["exec", "--user", "node", name, "sh", "-c", script], 30_000);
+    if (r.code === 3) {
+      warn("容器未挂载 /opt/local-skills（早于自研技能挂载功能创建），需重建容器后技能依赖才可用");
+      return;
+    }
+    if (r.code !== 0) {
+      warn(r.stderr.slice(-200));
+      return;
+    }
+    console.log(`[docker] ${name}: 已写入技能依赖路径文件 skill-deps.pth`);
+  } catch (e) {
+    warn(errMsg(e));
+  }
+}

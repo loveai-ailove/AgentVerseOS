@@ -410,6 +410,67 @@ function normalizedTemplateOpenclaw(files: TemplateFiles): Record<string, unknow
   return oc;
 }
 
+/**
+ * 把模板的管控字段合并进一份 openclaw 配置（原地修改）。
+ * 「配置同步」与新租户开通共用，保证两处写出的结果一致。
+ */
+export function applyTemplateToConfig(cfg: Record<string, unknown>, files: TemplateFiles): void {
+  const tpl = normalizedTemplateOpenclaw(files);
+  for (const mp of MANAGED_PATHS) {
+    const v = getPath(tpl, mp.path);
+    if (mp.mode === "merge-keys") {
+      const want = asRecord(v);
+      if (!want) continue; // 模板不含该路径 = 不干预租户现状
+      const merged = { ...(asRecord(getPath(cfg, mp.path)) ?? {}) };
+      for (const [k, kv] of Object.entries(want)) merged[k] = kv;
+      setPath(cfg, mp.path, merged);
+      continue;
+    }
+    if (v === undefined) deletePath(cfg, mp.path);
+    else setPath(cfg, mp.path, v);
+  }
+}
+
+/** 人设文件写入 <stateDir>/workspace（模板有内容才下发；空串 = 清空文件；覆盖前留 .pre-edit-* 备份） */
+async function writeTemplatePersonas(stateDir: string, files: TemplateFiles): Promise<void> {
+  const ws = path.join(stateDir, "workspace");
+  await fsp.mkdir(ws, { recursive: true });
+  for (const name of Object.keys(files.personas ?? {})) {
+    if (!(TEMPLATE_PERSONA_FILES as readonly string[]).includes(name)) continue;
+    const f = path.join(ws, name);
+    try {
+      await fsp.copyFile(f, `${f}.pre-edit-${Date.now()}`); // 覆盖前留现场（回滚用）
+    } catch {
+      /* 首次写入无备份 */
+    }
+    await fsp.writeFile(f, String(files.personas[name] ?? ""), "utf8");
+    await run("chown", ["1000:1000", f], 10_000).catch(() => undefined);
+  }
+}
+
+/**
+ * 新租户开通时套用活跃模板（2026-12-10）：配置在容器首次启动前写入，不需要额外重启。
+ * 原地修改 cfg（管控字段合并）+ 写入人设文件，并把该租户的同步状态记为已同步；
+ * 没有模板时不改动 cfg，返回 null。
+ */
+export async function seedTemplateForNewTenant(
+  tenantId: string,
+  cfg: Record<string, unknown>,
+  stateDir: string,
+): Promise<string | null> {
+  const tpl = await getCurrentTemplate();
+  if (!tpl) return null;
+  applyTemplateToConfig(cfg, tpl.files);
+  await writeTemplatePersonas(stateDir, tpl.files);
+  await prisma.ocTenantSync.upsert({
+    where: { tenantId },
+    update: { templateName: tpl.name, status: "synced", detail: Prisma.DbNull, syncedAt: new Date() },
+    create: { tenantId, templateName: tpl.name, status: "synced", syncedAt: new Date() },
+  });
+  log(`租户 ${tenantId} 开通时已套用活跃模板 ${tpl.name}`);
+  return tpl.name;
+}
+
 /** 同步单租户：openclaw 管控字段 merge（整体替换）+ 人设整体下发 */
 export async function syncTenant(
   tenantId: string,
@@ -421,37 +482,11 @@ export async function syncTenant(
   try {
     const { config } = await loadTenantConfig(tenantId);
     const cfg = config as Record<string, unknown>;
-    const tpl = normalizedTemplateOpenclaw(files);
-    for (const mp of MANAGED_PATHS) {
-      const v = getPath(tpl, mp.path);
-      if (mp.mode === "merge-keys") {
-        const want = asRecord(v);
-        if (!want) continue; // 模板不含该路径 = 不干预租户现状
-        const merged = { ...(asRecord(getPath(cfg, mp.path)) ?? {}) };
-        for (const [k, kv] of Object.entries(want)) merged[k] = kv;
-        setPath(cfg, mp.path, merged);
-        continue;
-      }
-      if (v === undefined) deletePath(cfg, mp.path);
-      else setPath(cfg, mp.path, v);
-    }
+    applyTemplateToConfig(cfg, files);
     const status = await saveTenantConfig(tenantId, cfg, restart);
 
-    // 人设文件（模板有内容才下发；空串 = 清空文件）
     const stateDir = await resolveStateDir(tenantId, stateRootDir());
-    const ws = path.join(stateDir, "workspace");
-    await fsp.mkdir(ws, { recursive: true });
-    for (const name of Object.keys(files.personas ?? {})) {
-      if (!(TEMPLATE_PERSONA_FILES as readonly string[]).includes(name)) continue;
-      const f = path.join(ws, name);
-      try {
-        await fsp.copyFile(f, `${f}.pre-edit-${Date.now()}`); // 覆盖前留现场（回滚用）
-      } catch {
-        /* 首次写入无备份 */
-      }
-      await fsp.writeFile(f, String(files.personas[name] ?? ""), "utf8");
-      await run("chown", ["1000:1000", f], 10_000).catch(() => undefined);
-    }
+    await writeTemplatePersonas(stateDir, files);
     log(`租户 ${tenantId} 模板已同步（restart=${restart}）`);
     return status as "saved" | "saved+restarted";
   } finally {

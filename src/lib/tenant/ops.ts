@@ -17,6 +17,7 @@ import { prisma } from "@/lib/prisma";
 import {
   run,
   errMsg,
+  env,
   containerState,
   resolveContainerName,
   resolveContainerIp,
@@ -288,8 +289,14 @@ export async function purgeTenant(tenantId: string): Promise<PurgeResult> {
   if (rm.code !== 0 && !/no such container/i.test(rm.stderr)) {
     throw new Error(`docker rm failed: ${rm.stderr.slice(-300)}`);
   }
-  // 专属网络也要回收：否则 10.44.x.0/24 网段被占住，同 idx 新租户无法建网
-  await run("docker", ["network", "rm", tenantNetName(tenantId)], 30_000).catch(() => undefined);
+  // 专属网络也要回收：否则 10.44.x.0/24 网段被占住，同 idx 新租户无法建网。
+  // nginx 还连着时 network rm 会失败，必须先摘 nginx，否则网络静默残留
+  const net = tenantNetName(tenantId);
+  await run("docker", ["network", "disconnect", net, env("NGINX_CONTAINER", "agentportal-nginx")], 15_000).catch(() => undefined);
+  const nr = await run("docker", ["network", "rm", net], 30_000);
+  if (nr.code !== 0 && !/no such network/i.test(nr.stderr)) {
+    log(`租户 ${tenantId} 专属网络 ${net} 删除失败`, nr.stderr.slice(-200));
+  }
 
   const root = stateRootDir();
   const stateDir = path.join(root, tenantId);
@@ -306,6 +313,9 @@ export async function purgeTenant(tenantId: string): Promise<PurgeResult> {
     log(`租户 ${tenantId} state 目录越界，已跳过删除：${stateDir}`);
   }
 
+  // 标准包安装记录没有指向租户表的外键，不会随租户删除：在这里一并清理，
+  // 否则覆盖率统计会把已清理租户的记录算进去（已装 4/3）
+  await prisma.ocPackageInstall.deleteMany({ where: { tenantId } });
   await prisma.tenant.delete({ where: { id: tenantId } });
   await syncNginx();
   log(`租户 ${tenantId} 已彻底清理（容器/网络/state/注册表）`);

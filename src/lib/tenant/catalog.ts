@@ -27,6 +27,7 @@ import {
   waitForGatewayResilient,
   recoverGatewayLock,
   ensureContainerStateWritable,
+  ensureTenantDependencies,
 } from "./docker";
 import { templateHash } from "./template-hash";
 
@@ -671,6 +672,10 @@ export async function rebuildTenantImage(tenantId: string, image: string): Promi
     180_000, // 首次可能拉镜像，放宽超时
   );
   if (code !== 0) throw new Error(`docker run failed: ${stderr.slice(-400)}`);
+
+  // 技能依赖路径文件在容器可写层，重建即丢 → 每次创建容器后重新写入
+  // （与 createContainer 一致，放在探活之前；失败不影响镜像升级）
+  await ensureTenantDependencies(name);
 
   await recoverGatewayLock(name);
   await waitForGatewayResilient(name, resolveContainerIp(tenant), 18789, 180_000);

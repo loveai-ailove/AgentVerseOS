@@ -147,17 +147,22 @@ export async function installPlugin(tenantId: string, spec: string, opts: { forc
   return { status: "installed+restarted", output };
 }
 
-/** 安装技能（技能按会话加载，无需重启）；force 允许覆盖已有工作区技能 */
+/** 安装技能（技能按会话加载，无需重启）；force 允许覆盖已有工作区技能；version=安装指定版本（仅 ClawHub 来源有效） */
 export async function installSkill(
   tenantId: string,
   ref: string,
-  opts: { force?: boolean } = {},
+  opts: { force?: boolean; version?: string } = {},
 ): Promise<{ status: string; output: string }> {
   const name = await ensureRunning(tenantId);
   const r = String(ref || "").trim();
   if (!r || /\s/.test(r)) throw new Error("技能 ref 不合法（含空格）");
   const args = ["exec", "--user", "node", name, "openclaw", "skills", "install", r, "--acknowledge-install-policy-warning"];
   if (opts.force) args.push("--force");
+  const v = String(opts.version || "").trim();
+  if (v) {
+    if (/\s/.test(v) || v.length > 64) throw new Error("技能版本不合法（含空格或超过 64 字符）");
+    args.push("--version", v);
+  }
   const { code, stdout, stderr } = await run("docker", args, 180_000);
   if (code !== 0) throw new Error(`技能安装失败: ${stderr.slice(-400) || stdout.slice(-400)}`);
   return { status: "installed", output: stdout.slice(-500) };
@@ -220,4 +225,27 @@ console.log(JSON.stringify({ dir }));
   }
   await run("chown", ["-R", "1000:1000", stateDir], 30_000).catch(() => undefined);
   return { status: "uninstalled", output: `已删除 ${dir}` };
+}
+
+/**
+ * 按技能目录名卸载技能（标准清单批量卸载用；容器运行与否都可执行）。
+ * 技能装在 state 卷的 workspace/skills/<name>，直接删宿主目录即可，不需要容器内的 CLI。
+ * 返回删掉的目录（相对 state 卷）；空数组 = 该租户本来就没装（幂等）。
+ */
+export async function removeSkillDirs(tenantId: string, slug: string): Promise<string[]> {
+  const s = String(slug || "").trim();
+  if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/.test(s)) throw new Error("技能名不合法");
+  const stateDir = await resolveStateDir(tenantId, stateRootDir());
+  const removed: string[] = [];
+  for (const rel of [`workspace/skills/${s}`, `skills/${s}`]) {
+    const hostPath = path.join(stateDir, rel);
+    if (!hostPath.startsWith(stateDir + path.sep)) throw new Error(`路径校验失败，拒绝删除 ${hostPath}`);
+    if (!(await fsp.stat(hostPath).then((st) => st.isDirectory(), () => false))) continue;
+    await fsp.rm(hostPath, { recursive: true, force: true });
+    if (await fsp.stat(hostPath).then(() => true, () => false)) {
+      throw new Error(`删除后仍存在，操作未生效（${hostPath}）`);
+    }
+    removed.push(rel);
+  }
+  return removed;
 }

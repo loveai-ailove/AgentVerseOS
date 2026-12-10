@@ -348,6 +348,7 @@ model OcPackageInstall {
   packageId   Int       @map("package_id")
   kind        String    @db.VarChar(16)
   spec        String    @db.VarChar(255) // 安装时的 spec 快照（清单改 spec 后需重装）
+  version     String?   @db.VarChar(64) // 安装时的版本快照：ClawHub=清单指定的版本，自研=源目录内容指纹；与当前应装值不一致时自动重装
   status      String    @default("pending") @db.VarChar(16)
   error       String?   @db.VarChar(500)
   installedAt DateTime? @map("installed_at")

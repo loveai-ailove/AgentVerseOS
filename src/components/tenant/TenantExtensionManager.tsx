@@ -69,13 +69,22 @@ interface PkgRow {
   note: string | null;
   enabled: boolean;
   createdBy: string | null;
-  stats: { installed: number; pending: number; failed: number };
+  stats: { installed: number; pending: number; failed: number; outdated: number };
+  /** 已安装但版本落后于清单的租户 */
+  outdatedTenants: string[];
 }
 interface DeliverResult {
   status: "installed" | "pending" | "skipped" | "failed";
   tenantId: string;
   spec: string;
   kind: "plugin" | "skill";
+  error?: string;
+}
+/** 批量卸载技能的结果（服务端 uninstallPackages） */
+interface UninstallResult {
+  tenantId: string;
+  name: string;
+  status: "uninstalled" | "absent" | "failed";
   error?: string;
 }
 /** 本地技能包（自研技能，2026-12-04） */
@@ -150,6 +159,12 @@ export function TenantExtensionManager({ tenant }: { tenant: string }) {
   const pkgFileRef = useRef<HTMLInputElement>(null);
   const [pkgCustom, setPkgCustom] = useState("");
   const [deliverResult, setDeliverResult] = useState<{ summary: Record<string, number>; results: DeliverResult[] } | null>(null);
+  /** 卸载不在标准清单里的技能：技能目录名（逗号分隔） */
+  const [pkgRemoveNames, setPkgRemoveNames] = useState("");
+  const [uninstallResult, setUninstallResult] = useState<{ summary: Record<string, number>; results: UninstallResult[] } | null>(null);
+  /** 删除技能条目的确认弹窗（默认同时从全部租户卸载）；插件删除仍用 confirm */
+  const [pkgDeleteRow, setPkgDeleteRow] = useState<PkgRow | null>(null);
+  const [pkgDeleteUninstall, setPkgDeleteUninstall] = useState(true);
   // 自研技能（local-skills，2026-12-04）
   const [localSkills, setLocalSkills] = useState<LocalSkillRow[]>([]);
   const [localSkillsDir, setLocalSkillsDir] = useState("");
@@ -261,6 +276,7 @@ export function TenantExtensionManager({ tenant }: { tenant: string }) {
     setSelected(new Set());
     setPkgSelected(new Set());
     setDeliverResult(null);
+    setUninstallResult(null);
   }, [tenant, kind]);
 
   /** 批量开关：一次写配置 + 一次重启（模板模式只改本地开关图） */
@@ -533,20 +549,69 @@ export function TenantExtensionManager({ tenant }: { tenant: string }) {
     }
   };
 
-  const removeFromPackage = async (row: PkgRow) => {
-    if (!confirm(`从标准清单删除 ${row.spec}？\n已装到容器的插件/技能不会被卸载。`)) return;
+  /** 改 ClawHub 技能的指定版本（仅 ClawHub 来源支持）；改完要点「下发」，各租户才更新到该版本 */
+  const changePkgVersion = async (row: PkgRow) => {
+    const input = prompt(
+      `设置 ${row.spec} 的指定版本\n当前：${row.version ? `v${row.version}` : "未指定（安装上游最新版）"}\n\n填版本号（如 2.2.8）；留空 = 不指定版本、安装上游最新版。\n修改后请点「下发」，各租户才会更新到该版本。`,
+      row.version || "",
+    );
+    if (input === null) return;
+    const version = input.trim();
+    if (/\s/.test(version) || version.length > 64) {
+      setError("版本号不能含空格，且不超过 64 个字符");
+      return;
+    }
+    if (version === (row.version || "")) return;
+    setPkgBusy("version:" + row.id);
+    setError("");
+    setMsg("");
+    try {
+      await adminFetch("/api/admin/packages", { body: { action: "update", id: row.id, version } });
+      await loadPackages();
+      setMsg(`已把 ${row.spec} 的指定版本改为 ${version ? `v${version}` : "不指定（上游最新）"}；点「下发」后各租户更新到该版本`);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setPkgBusy(null);
+    }
+  };
+
+  /** 点「删除」：技能弹确认框（默认同时从全部租户卸载）；插件只移除清单 */
+  const askRemoveFromPackage = (row: PkgRow) => {
+    if (row.kind === "skill") {
+      setPkgDeleteUninstall(true);
+      setPkgDeleteRow(row);
+      return;
+    }
+    if (!confirm(`从标准清单删除插件 ${row.spec}？\n只移除清单条目，租户里已装的插件不会被卸载；需要卸载请到具体租户的插件页操作。`)) return;
+    void removeFromPackage(row, true);
+  };
+
+  /** keepInstalled=true：仅移除清单，租户里已装的技能保留（插件固定如此） */
+  const removeFromPackage = async (row: PkgRow, keepInstalled: boolean) => {
     setPkgBusy("del:" + row.id);
     setError("");
     setMsg("");
     try {
-      await adminFetch("/api/admin/packages", { body: { action: "delete", id: row.id } });
+      const d = await adminFetch<{ summary: Record<string, number>; results: UninstallResult[]; warning?: string }>("/api/admin/packages", {
+        body: { action: "delete", id: row.id, keepInstalled },
+      });
+      setPkgDeleteRow(null);
       setPkgSelected((prev) => {
         const n = new Set(prev);
         n.delete(row.id);
         return n;
       });
       await loadPackages();
-      setMsg(`已从清单删除 ${row.spec}`);
+      if (keepInstalled) {
+        setMsg(`已从标准清单移除 ${row.spec}（租户里已装的${row.kind === "skill" ? "技能" : "插件"}保留）`);
+      } else {
+        setUninstallResult({ summary: d.summary || {}, results: d.results || [] });
+        setMsg(
+          `已删除 ${row.spec}：已从标准清单移除，并从全部租户卸载（删除 ${d.summary?.uninstalled ?? 0} 个，本来未装 ${d.summary?.absent ?? 0} 个，失败 ${d.summary?.failed ?? 0} 个）` +
+            (d.warning ? `；${d.warning}` : ""),
+        );
+      }
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -559,7 +624,7 @@ export function TenantExtensionManager({ tenant }: { tenant: string }) {
     const ids = [...pkgSelected];
     if (!ids.length) return;
     const tgt = pkgTarget === "all" ? `全部 ${pkgTotalTenants} 个租户` : pkgTarget;
-    if (!confirm(`将 ${ids.length} 项${pkgKind === "skill" ? "技能" : "插件"} 下发到 ${tgt}？\n运行中租户立即安装（插件整批重启一次），休眠租户记为待办、下次启动自动补装。${pkgForce ? "\n已勾选「强制」：已装条目也会重装（技能包更新 / 拉上游新版本）。" : "\n（未勾「强制」：已装且版本相同的条目会跳过）"}`)) return;
+    if (!confirm(`将 ${ids.length} 项${pkgKind === "skill" ? "技能" : "插件"} 下发到 ${tgt}？\n运行中租户立即安装（插件整批重启一次），休眠租户记为待办、下次启动自动补装。${pkgForce ? "\n已勾选「强制」：已装条目也会重装（一般用不到：清单改了版本、自研技能包有更新时会自动重装）。" : "\n（未勾「强制」：已装且与清单版本一致的条目会跳过；清单改了版本、自研技能包有更新的会自动重装）"}`)) return;
     setPkgBusy("deliver");
     setError("");
     setMsg("正在下发…（逐个租户串行安装，可能需要 1-3 分钟）");
@@ -577,6 +642,38 @@ export function TenantExtensionManager({ tenant }: { tenant: string }) {
     } catch (e) {
       setMsg("");
       setError((e as Error).message);
+    } finally {
+      setPkgBusy(null);
+    }
+  };
+
+  /** 批量卸载技能：names 为空时卸载清单里选中的条目；否则按技能目录名卸载（清单外技能）。容器停止也能执行 */
+  const uninstallSkills = async (names: string[]) => {
+    const ids = names.length ? [] : [...pkgSelected];
+    const labels = names.length
+      ? names
+      : pkgList.filter((p) => ids.includes(p.id)).map((p) => p.displayName || p.spec);
+    if (!labels.length) return;
+    const tgt = pkgTarget === "all" ? `全部 ${pkgTotalTenants} 个租户` : pkgTarget;
+    if (!confirm(`从 ${tgt} 卸载以下 ${labels.length} 个技能？\n${labels.join("、")}\n\n将删除租户里的技能目录（不可恢复），容器停止时也会立即执行。\n清单里的条目卸载后不会再自动补装，需要时重新「下发」。`)) return;
+    setPkgBusy("uninstall");
+    setError("");
+    setMsg("");
+    setUninstallResult(null);
+    try {
+      const d = await adminFetch<{ summary: Record<string, number>; results: UninstallResult[] }>("/api/admin/packages", {
+        body: { action: "uninstall", ids, names, targets: pkgTarget === "all" ? "all" : [pkgTarget] },
+      });
+      setUninstallResult({ summary: d.summary || {}, results: d.results || [] });
+      setMsg(
+        `卸载完成：删除 ${d.summary?.uninstalled ?? 0}，本来未装 ${d.summary?.absent ?? 0}，失败 ${d.summary?.failed ?? 0}`,
+      );
+      setPkgSelected(new Set());
+      setPkgRemoveNames("");
+      await loadPackages();
+    } catch (e) {
+      setMsg("");
+      setError(`卸载失败：${(e as Error).message}`);
     } finally {
       setPkgBusy(null);
     }
@@ -672,7 +769,7 @@ export function TenantExtensionManager({ tenant }: { tenant: string }) {
       await loadLocalSkills();
       setMsg(
         `自研技能 ${d.slug} 导入完成（${d.files ?? 0} 文件${d.version ? `，v${d.version}` : ""}）。` +
-          `容器挂载路径 /opt/local-skills/${d.slug}：点下方「加入标准清单」，再选中下发（强制）后对租户生效。`,
+          `容器挂载路径 /opt/local-skills/${d.slug}：新技能点下方「加入标准清单」再选中下发；已在清单里的技能直接选中下发即可更新到各租户（不用勾「强制」）。`,
       );
     } catch (e) {
       setError((e as Error).message);
@@ -1442,10 +1539,20 @@ export function TenantExtensionManager({ tenant }: { tenant: string }) {
                   >
                     {pkgBusy === "deliver" ? "下发中…" : `下发选中（${pkgSelected.size}）`}
                   </button>
-                  <label className="flex items-center gap-1.5 text-xs text-gray-500" title="技能包更新 / 拉上游新版本时使用：已装条目也会重装">
+                  <label className="flex items-center gap-1.5 text-xs text-gray-500" title="兜底用：已装条目也会重装。清单版本变化、自研技能包更新后会自动重装，一般不需要勾选">
                     <input type="checkbox" checked={pkgForce} onChange={(e) => setPkgForce(e.target.checked)} />
                     强制
                   </label>
+                  {pkgKind === "skill" && (
+                    <button
+                      disabled={!pkgSelected.size || !!pkgBusy}
+                      onClick={() => uninstallSkills([])}
+                      title="从目标租户删除选中的技能（容器停止也可执行）；卸载后不再自动补装"
+                      className="rounded-lg bg-rose-600 px-4 py-2 text-sm font-medium text-white hover:bg-rose-700 disabled:opacity-50"
+                    >
+                      {pkgBusy === "uninstall" ? "卸载中…" : `卸载选中（${pkgSelected.size}）`}
+                    </button>
+                  )}
                   <button
                     disabled={pkgBusy === "fill" || pkgTarget === "all"}
                     onClick={fillTargetTenant}
@@ -1483,6 +1590,29 @@ export function TenantExtensionManager({ tenant }: { tenant: string }) {
                   />
                 </div>
               </div>
+
+              {pkgKind === "skill" && (
+                <div className="flex flex-wrap items-center gap-2 border-t border-gray-100 pt-3 text-xs text-gray-500">
+                  <span>卸载不在清单里的技能：</span>
+                  <input
+                    value={pkgRemoveNames}
+                    onChange={(e) => setPkgRemoveNames(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") void uninstallSkills(pkgRemoveNames.split(/[,，、\s]+/).map((s) => s.trim()).filter(Boolean));
+                    }}
+                    placeholder="技能目录名，多个用逗号分隔，例如 clawcall, excel-xlsx"
+                    className="w-80 rounded-lg border border-gray-200 px-3 py-1.5 text-sm"
+                  />
+                  <button
+                    disabled={!!pkgBusy || !pkgRemoveNames.trim()}
+                    onClick={() => void uninstallSkills(pkgRemoveNames.split(/[,，、\s]+/).map((s) => s.trim()).filter(Boolean))}
+                    className="rounded-lg bg-rose-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-rose-700 disabled:opacity-50"
+                  >
+                    按技能名卸载
+                  </button>
+                  <span>用于清单外的技能，或删除清单条目时保留了已装技能的情况；目标租户同上方选择</span>
+                </div>
+              )}
 
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-sm">
@@ -1537,13 +1667,26 @@ export function TenantExtensionManager({ tenant }: { tenant: string }) {
                           <div className="font-mono text-xs text-gray-400">
                             {p.spec}
                             <span className="ml-2 rounded bg-gray-100 px-1.5 py-0.5 text-[10px] text-gray-500">{p.sourceType}</span>
-                            {p.version && <span className="ml-1 text-[10px] text-gray-400">v{p.version}</span>}
+                            {p.version ? (
+                              <span className="ml-1 text-[10px] text-gray-400">v{p.version}</span>
+                            ) : (
+                              p.kind === "skill" &&
+                              p.sourceType === "clawhub" && <span className="ml-1 text-[10px] text-amber-500">未指定版本（装上游最新）</span>
+                            )}
                           </div>
                         </td>
                         <td className="hidden px-4 py-2.5 text-xs text-gray-500 md:table-cell">
                           <span className="text-emerald-600">已装 {p.stats.installed}/{pkgTotalTenants}</span>
                           <span className="mx-1 text-gray-300">·</span>
                           <span className={p.stats.pending ? "text-amber-600" : "text-gray-400"}>待办 {p.stats.pending}</span>
+                          {p.stats.outdated > 0 && (
+                            <span
+                              className="ml-1 text-amber-600"
+                              title={`已安装但版本与清单不一致，下次下发或启动时自动更新：${(p.outdatedTenants || []).join("、")}`}
+                            >
+                              待更新 {p.stats.outdated}
+                            </span>
+                          )}
                           {p.stats.failed > 0 && <span className="ml-1 text-red-500">失败 {p.stats.failed}</span>}
                           {pkgTotalTenants - p.stats.installed - p.stats.pending - p.stats.failed > 0 && (
                             <span className="ml-1 text-gray-400">未覆盖 {pkgTotalTenants - p.stats.installed - p.stats.pending - p.stats.failed}</span>
@@ -1564,9 +1707,20 @@ export function TenantExtensionManager({ tenant }: { tenant: string }) {
                           >
                             {p.enabled ? "停用" : "启用"}
                           </button>
+                          {p.kind === "skill" && p.sourceType === "clawhub" && (
+                            <button
+                              disabled={pkgBusy === "version:" + p.id}
+                              onClick={() => changePkgVersion(p)}
+                              title="指定安装的版本：改完后点「下发」，各租户更新到该版本"
+                              className="ml-3 text-xs text-gray-600 hover:underline disabled:opacity-50"
+                            >
+                              改版本
+                            </button>
+                          )}
                           <button
                             disabled={pkgBusy === "del:" + p.id}
-                            onClick={() => removeFromPackage(p)}
+                            onClick={() => askRemoveFromPackage(p)}
+                            title={p.kind === "skill" ? "从标准清单移除，并从所有租户卸载" : "从标准清单移除（不卸载租户里已装的插件）"}
                             className="ml-3 text-xs text-red-600 hover:underline disabled:opacity-50"
                           >
                             删除
@@ -1594,6 +1748,23 @@ export function TenantExtensionManager({ tenant }: { tenant: string }) {
                     ))}
                 </div>
               )}
+
+              {uninstallResult && (
+                <div className="space-y-1 rounded-xl bg-gray-50 px-4 py-3 text-xs">
+                  <div className="text-gray-600">
+                    卸载结果：删除 {uninstallResult.summary.uninstalled ?? 0}，本来未装 {uninstallResult.summary.absent ?? 0}，失败{" "}
+                    {uninstallResult.summary.failed ?? 0}
+                  </div>
+                  {uninstallResult.results
+                    .filter((r) => r.status !== "absent")
+                    .slice(0, 30)
+                    .map((r, i) => (
+                      <div key={i} className={r.status === "failed" ? "text-red-600" : "text-gray-600"}>
+                        {r.tenantId} · {r.name} · {r.status === "failed" ? `失败：${r.error || "未知错误"}` : "已删除"}
+                      </div>
+                    ))}
+                </div>
+              )}
             </div>
           )}
 
@@ -1603,7 +1774,7 @@ export function TenantExtensionManager({ tenant }: { tenant: string }) {
                 <div>
                   <div className="text-sm font-semibold text-gray-800">自研技能（local-skills）</div>
                   <div className="mt-0.5 text-xs text-gray-400">
-                    上传 zip/tar.gz 技能包（须含 SKILL.md）到宿主 {localSkillsDir || "<local-skills>/"}，容器只读挂载 /opt/local-skills；加入标准清单并下发（强制）后对租户生效。同名重新上传 = 更新版本。
+                    上传 zip/tar.gz 技能包（须含 SKILL.md）到宿主 {localSkillsDir || "<local-skills>/"}，容器只读挂载 /opt/local-skills；加入标准清单并下发后对租户生效。同名重新上传 = 更新版本，选中下发即更新到各租户（不用勾「强制」）。
                   </div>
                 </div>
                 <button
@@ -1824,6 +1995,57 @@ export function TenantExtensionManager({ tenant }: { tenant: string }) {
           : `开关/配置写入租户 openclaw.json 的 plugins.entries / skills.entries（留 .pre-edit 备份）；「全部应用」串行下发到所有租户；
         广场安装走 ClawHub（容器内需在线）；${kindLabel === "插件" ? "插件安装/卸载后自动重启容器" : "技能卸载 = 删除容器内技能目录（不可恢复）"}。`}
       </p>
+
+      {/* ---------- 删除技能条目确认（默认同时从所有租户卸载） ---------- */}
+      <Modal
+        open={!!pkgDeleteRow}
+        onClose={() => {
+          if (!pkgBusy) setPkgDeleteRow(null);
+        }}
+        title={`删除技能 ${pkgDeleteRow?.displayName || pkgDeleteRow?.spec || ""}`}
+        maxWidth="max-w-lg"
+      >
+        <div className="space-y-3 text-sm text-gray-600">
+          <p>
+            将从标准清单移除 <span className="font-medium text-gray-800">{pkgDeleteRow?.spec}</span>
+          </p>
+          <label className="flex items-start gap-2">
+            <input
+              type="checkbox"
+              checked={pkgDeleteUninstall}
+              onChange={(e) => setPkgDeleteUninstall(e.target.checked)}
+              className="mt-0.5"
+            />
+            <span>
+              同时从所有租户卸载
+              <span className="block text-xs text-gray-400">
+                删除租户里的技能目录，不可恢复；不勾选则只移除清单，租户里已装的技能保留。
+              </span>
+            </span>
+          </label>
+          <p className="text-xs text-gray-400">
+            只是不想让租户继续用、但条目要留在清单里：请用「停用」或「卸载选中」。
+          </p>
+          <div className="flex justify-end gap-2 pt-1">
+            <button
+              type="button"
+              disabled={!!pkgBusy}
+              onClick={() => setPkgDeleteRow(null)}
+              className="rounded-lg bg-gray-100 px-4 py-2 text-sm font-medium text-gray-600 hover:bg-gray-200 disabled:opacity-40"
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              disabled={!!pkgBusy}
+              onClick={() => pkgDeleteRow && void removeFromPackage(pkgDeleteRow, !pkgDeleteUninstall)}
+              className="rounded-lg bg-rose-600 px-4 py-2 text-sm font-medium text-white hover:bg-rose-700 disabled:opacity-50"
+            >
+              {pkgBusy ? "删除中…" : "删除"}
+            </button>
+          </div>
+        </div>
+      </Modal>
 
       {/* ---------- 配置编辑弹窗 ---------- */}
       <Modal

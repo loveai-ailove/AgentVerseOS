@@ -6,6 +6,7 @@
  *   - 开通 = 分配端口号（决定专属网段）+ 生成 token/secret + 写租户 openclaw.json
  *           + 建专属网络 + docker run（固定 IP、不发布宿主端口）+ 等 /healthz 200
  *           + 同步 nginx 配置并 reload + 宿主防火墙幂等补规则
+ *   - 全新租户的初始配置 = 基础配置 + 活跃模板的管控字段和人设文件（容器首次启动即生效）
  *   - 已存在但容器停了（空闲休眠后）→ docker start + 等健康（快路径）
  *   - DB 有记录但容器丢失（docker 清理等）→ 按记录重建容器
  *
@@ -58,6 +59,7 @@ import {
   resolveStateDir,
   recoverGatewayLock,
   ensureContainerStateWritable,
+  ensureTenantDependencies,
 } from "./docker";
 import { publicPathToDataUri } from "./avatar";
 
@@ -428,6 +430,7 @@ async function createContainer(tenant: TenantRecord): Promise<void> {
   const modelCfg = await buildTenantModelConfig();
   const fresh = JSON.parse(buildOpenclawJson(tenant.token, nginxIp, modelCfg.models, modelCfg.primaryModel)) as Record<string, any>;
   let cfg: Record<string, any> = fresh;
+  let isNewState = true;
   try {
     const old = JSON.parse(await fs.readFile(cfgPath, "utf8")) as Record<string, any>;
     await fs.copyFile(cfgPath, `${cfgPath}.pre-recreate-${Date.now()}`); // 重建/迁移前留现场
@@ -440,11 +443,22 @@ async function createContainer(tenant: TenantRecord): Promise<void> {
       cfg.gateway.trustedProxies = fresh.gateway.trustedProxies;
       cfg.gateway.auth = { ...(cfg.gateway.auth ?? {}), ...fresh.gateway.auth };
       cfg.gateway.controlUi = fresh.gateway.controlUi;
+      isNewState = false;
       // 模型段属平台托管（目录是唯一来源）：旧版兜底的 szr/Qwen3.8 不能随重建保留
       applyModelSection(cfg, modelCfg);
     }
   } catch {
     // 全新租户或旧配置损坏 → 用完整新建配置
+  }
+  // 全新租户（或 state 丢失后重建）：初始配置直接带上活跃模板，容器首次启动即生效；
+  // 失败不阻断开通，按基础配置启动，管理员可在「配置同步」页手动同步。
+  if (isNewState) {
+    try {
+      const { seedTemplateForNewTenant } = await import("./agent-template");
+      await seedTemplateForNewTenant(tenantId, cfg, stateDir);
+    } catch (e) {
+      console.error(`[provision] ${tenantId} 开通时套用活跃模板失败（按基础配置开通）：`, errMsg(e));
+    }
   }
   await fs.writeFile(cfgPath, JSON.stringify(cfg, null, 2), "utf8");
 
@@ -482,6 +496,10 @@ async function createContainer(tenant: TenantRecord): Promise<void> {
     180_000, // 首次可能拉镜像，放宽超时
   );
   if (code !== 0) throw new Error(`docker run failed: ${stderr.slice(-400)}`);
+
+  // 技能依赖路径文件在容器可写层，重建即丢 → 每次创建容器后重新写入。
+  // 放在探活之前：即使网关启动失败，依赖配置也已就位（不与健康检查绑定）。
+  await ensureTenantDependencies(name);
 
   // 状态锁恢复：重建场景（旧容器被强杀/docker 清理）下，gateway 状态锁仍指向
   // 旧 pid-ns，新容器 doctor 会卡在“等待旧 Gateway 释放状态”循环。
@@ -1150,6 +1168,9 @@ export async function ensureTenantFor(username: string): Promise<ProvisionState>
         await ensureNginxAttached(existing, nginxContainer);
       }
       await pruneLegacyModelsIfCatalogEmpty(existing);
+      // 依赖对齐（幂等）：已在运行的容器和只做 docker start 的休眠容器不经过 createContainer，
+      // 在这里补齐，已有租户在登录/唤醒/管理操作后同样能用上技能依赖
+      await ensureTenantDependencies(name);
       await waitForGatewayResilient(name, resolveContainerIp(existing), 18789, 180_000);
       await ensureOwnerDisplayName(username);
       // 休眠租户记过的 pending 在此补装（含新建租户首次开通后的对齐）

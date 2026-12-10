@@ -236,7 +236,8 @@ export async function listLocalSkills(): Promise<LocalSkillInfo[]> {
   if (!fs.existsSync(dir)) return [];
   const out: LocalSkillInfo[] = [];
   for (const e of await fsp.readdir(dir, { withFileTypes: true })) {
-    if (!e.isDirectory()) continue;
+    // 只列合法 slug 的技能目录：_deps（公共依赖）等下划线开头的平台辅助目录不是自研技能
+    if (!e.isDirectory() || !isValidSlug(e.name)) continue;
     const p = path.join(dir, e.name);
     const st = await fsp.stat(p);
     let files = 0;
@@ -259,6 +260,34 @@ export async function listLocalSkills(): Promise<LocalSkillInfo[]> {
     out.push({ slug: e.name, files, bytes, mtime: st.mtime, name, version });
   }
   return out.sort((a, b) => a.slug.localeCompare(b.slug));
+}
+
+/**
+ * 自研技能目录的内容指纹（全部文件按相对路径排序后哈希）。
+ * 标准清单用它判断租户里装的是不是当前这份包：重新上传后指纹变化，下发 / 启动补装会自动重装。
+ * 目录不存在或为空时返回 null（此刻不做判断）。
+ */
+export async function localSkillFingerprint(slug: string): Promise<string | null> {
+  if (!isValidSlug(slug)) return null;
+  const dir = path.join(localSkillsDir(), slug);
+  if (!fs.existsSync(dir)) return null;
+  const files: string[] = [];
+  const walk = async (d: string, rel: string): Promise<void> => {
+    for (const e of await fsp.readdir(d, { withFileTypes: true })) {
+      const r = rel ? `${rel}/${e.name}` : e.name;
+      if (e.isDirectory()) await walk(path.join(d, e.name), r);
+      else if (e.isFile()) files.push(r);
+    }
+  };
+  await walk(dir, "");
+  if (!files.length) return null;
+  const h = crypto.createHash("sha256");
+  for (const f of files.sort()) {
+    h.update(f).update("\0");
+    h.update(await fsp.readFile(path.join(dir, f)));
+    h.update("\0");
+  }
+  return h.digest("hex").slice(0, 16);
 }
 
 /** 删除本地技能目录（清单条目由调用方处理） */

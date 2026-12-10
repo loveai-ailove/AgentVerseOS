@@ -12,6 +12,7 @@ import {
   fillPendingPackages,
   importPackages,
   listPackages,
+  uninstallPackages,
   updatePackage,
 } from "@/lib/tenant/packages";
 
@@ -21,9 +22,10 @@ import {
  * POST { action:
  *   "create",   kind, spec, displayName?, version?, note? }
  *   "update",   id, enabled? | displayName? | version? | note? }
- *   "delete",   id }
+ *   "delete",   id, keepInstalled? }  → 技能默认同时从全部租户卸载；keepInstalled=true 仅移除清单；插件只移除清单
  *   "deliver",  ids: number[], targets: "all" | string[] }  → 运行中立即装 / 休眠记 pending
  *   "fill",     tenant }  → 手动触发某租户补装（运维兜底）
+ *   "uninstall", ids?: number[], names?: string[], targets: "all" | string[] }  → 批量卸载技能（容器停止也可执行）
  *   "import",   items: [...] }  → 逐条建（查重跳过），不触发下发
  * }
  */
@@ -64,6 +66,8 @@ export async function POST(request: Request) {
       tenant?: string;
       items?: unknown;
       force?: boolean;
+      names?: string[];
+      keepInstalled?: boolean;
     };
     const action = String(body.action || "");
     const user = await getCurrentUser().catch(() => null);
@@ -91,13 +95,28 @@ export async function POST(request: Request) {
         note: body.note,
       });
       result = { item: row };
-      desc = `标准清单更新 ${row.spec}${body.enabled !== undefined ? `（${body.enabled ? "启用" : "停用"}）` : ""}`;
+      // 改了指定版本不会自动下发：需要再点「下发」，各租户才会更新到该版本
+      desc =
+        `标准清单更新 ${row.spec}` +
+        `${body.enabled !== undefined ? `（${body.enabled ? "启用" : "停用"}）` : ""}` +
+        `${body.version !== undefined ? `（指定版本 → ${row.version || "不指定"}）` : ""}`;
     } else if (action === "delete") {
       const id = Number(body.id);
       if (!Number.isInteger(id)) throw new Error("缺少 id");
-      await deletePackage(id);
-      result = { ok: true };
-      desc = `标准清单删除条目 #${id}`;
+      const d = await deletePackage(id, { keepInstalled: body.keepInstalled === true });
+      const st = d.uninstall.reduce<Record<string, number>>((m, r) => ((m[r.status] = (m[r.status] || 0) + 1), m), {});
+      // 返回结构与 "uninstall" 一致（summary + results），前端复用卸载结果面板
+      result = { ok: true, summary: st, results: d.uninstall, warning: d.warning };
+      // 卸载范围是全部租户，结果条数即租户数
+      desc =
+        `标准清单删除条目 #${id}` +
+        (d.uninstall.length
+          ? `，同时从 ${d.uninstall.length} 个租户卸载技能（删除 ${st.uninstalled || 0} / 失败 ${st.failed || 0}）`
+          : body.keepInstalled === true
+            ? "（仅移除清单，租户里已装的技能保留）"
+            : d.warning
+              ? `（${d.warning}）`
+              : "");
     } else if (action === "deliver") {
       const d = await deliverPackages(Array.isArray(body.ids) ? body.ids : [], body.targets === "all" ? "all" : Array.isArray(body.targets) ? body.targets : [], { force: !!body.force });
       const st = d.results.reduce<Record<string, number>>((m, r) => ((m[r.status] = (m[r.status] || 0) + 1), m), {});
@@ -108,6 +127,17 @@ export async function POST(request: Request) {
       if (!tenant) throw new Error("缺少 tenant");
       result = await fillPendingPackages(tenant);
       desc = `标准清单补装 ${tenant}`;
+    } else if (action === "uninstall") {
+      const d = await uninstallPackages({
+        packageIds: Array.isArray(body.ids) ? body.ids : [],
+        names: Array.isArray(body.names) ? body.names : [],
+        targets: body.targets === "all" ? "all" : Array.isArray(body.targets) ? body.targets : [],
+      });
+      const st = d.results.reduce<Record<string, number>>((m, r) => ((m[r.status] = (m[r.status] || 0) + 1), m), {});
+      result = { ...d, summary: st };
+      desc = `标准清单卸载技能 → ${d.tenants} 个租户（删除 ${st.uninstalled || 0} / 本来未装 ${st.absent || 0} / 失败 ${st.failed || 0}）：${[
+        ...new Set(d.results.map((r) => r.name)),
+      ].join("、")}`;
     } else if (action === "import") {
       const d = await importPackages({ items: body.items }, user?.username ?? null);
       result = d;
@@ -119,7 +149,7 @@ export async function POST(request: Request) {
     if (desc) {
       await logOperation({
         module: "租户管理",
-        operType: action === "delete" ? OperType.DELETE : action === "create" ? OperType.CREATE : OperType.UPDATE,
+        operType: action === "delete" || action === "uninstall" ? OperType.DELETE : action === "create" ? OperType.CREATE : OperType.UPDATE,
         description: desc,
         request,
         costTime: Date.now() - t0,
