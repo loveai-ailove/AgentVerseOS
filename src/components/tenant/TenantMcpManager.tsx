@@ -78,6 +78,10 @@ export function TenantMcpManager({ tenant }: { tenant: string }) {
   const [servers, setServers] = useState<Record<string, McpServer>>({});
   const [editing, setEditing] = useState<string | null>(null); // 名称或 "__new__"
   const [draft, setDraft] = useState<McpServer>(emptyServer());
+  // env/headers 的输入原文：编辑期间保留原文，保存/探测时才解析。
+  // 不能边输入边 parseKv 回显：不含 = 的行会被丢弃，导致第一个字符都打不进去（2026-12-11 修复）
+  const [headersText, setHeadersText] = useState("");
+  const [envText, setEnvText] = useState("");
   const [newName, setNewName] = useState("");
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -154,14 +158,15 @@ export function TenantMcpManager({ tenant }: { tenant: string }) {
   };
 
   const save = async (bulk: boolean) => {
-    // 先把正在编辑的草稿并入
+    // 先把正在编辑的草稿并入（env/headers 原文在此解析成对象）
+    const merged: McpServer = { ...draft, headers: parseKv(headersText), env: parseKv(envText) };
     let next = servers;
     if (editing === "__new__") {
       const name = newName.trim();
       if (!name) return setError("请填写 server 名称");
-      next = { ...servers, [name]: draft };
+      next = { ...servers, [name]: merged };
     } else if (editing) {
-      next = { ...servers, [editing]: draft };
+      next = { ...servers, [editing]: merged };
     }
     if (bulk && !confirm(`将当前 MCP 配置（${Object.keys(next).length} 个 server）应用到全部 ${tenants.length} 个租户？`)) return;
 
@@ -246,12 +251,17 @@ export function TenantMcpManager({ tenant }: { tenant: string }) {
 
   const startEdit = (name?: string) => {
     if (name) {
+      const s = { ...emptyServer(), ...servers[name] };
       setEditing(name);
-      setDraft({ ...emptyServer(), ...servers[name] });
+      setDraft(s);
+      setHeadersText(kvText(s.headers));
+      setEnvText(kvText(s.env));
       setNewName("");
     } else {
       setEditing("__new__");
       setDraft(emptyServer());
+      setHeadersText("");
+      setEnvText("");
       setNewName("");
     }
     setError("");
@@ -420,8 +430,8 @@ export function TenantMcpManager({ tenant }: { tenant: string }) {
                 <div className="sm:col-span-2">
                   <label className="mb-1 block text-xs font-medium text-gray-600">请求头（每行 KEY=VALUE）</label>
                   <textarea
-                    value={kvText(draft.headers)}
-                    onChange={(e) => setDraft({ ...draft, headers: parseKv(e.target.value) })}
+                    value={headersText}
+                    onChange={(e) => setHeadersText(e.target.value)}
                     placeholder={"Authorization=Bearer ${MCP_TOKEN}"}
                     className="block min-h-[80px] w-full resize-y rounded-lg border border-gray-200 bg-gray-50 p-3 font-mono text-xs"
                   />
@@ -462,8 +472,8 @@ export function TenantMcpManager({ tenant }: { tenant: string }) {
                 <div className="sm:col-span-2">
                   <label className="mb-1 block text-xs font-medium text-gray-600">环境变量（每行 KEY=VALUE）</label>
                   <textarea
-                    value={kvText(draft.env)}
-                    onChange={(e) => setDraft({ ...draft, env: parseKv(e.target.value) })}
+                    value={envText}
+                    onChange={(e) => setEnvText(e.target.value)}
                     placeholder={"API_KEY=${MY_API_KEY}"}
                     className="block min-h-[80px] w-full resize-y rounded-lg border border-gray-200 bg-gray-50 p-3 font-mono text-xs"
                   />
@@ -492,7 +502,7 @@ export function TenantMcpManager({ tenant }: { tenant: string }) {
             {isHttp && draft.url && (
               <button
                 disabled={saving}
-                onClick={() => doProbe(editing === "__new__" ? newName || "(未命名)" : editing!, draft.url!, transport, draft.headers)}
+                onClick={() => doProbe(editing === "__new__" ? newName || "(未命名)" : editing!, draft.url!, transport, parseKv(headersText))}
                 className="rounded-lg bg-emerald-50 px-4 py-2 text-sm font-medium text-emerald-600 hover:bg-emerald-100 disabled:opacity-50"
               >
                 探测连接（不保存）

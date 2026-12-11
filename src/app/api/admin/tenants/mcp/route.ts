@@ -17,11 +17,27 @@ import {
 } from "@/lib/tenant/agent-template";
 import { getCurrentUser } from "@/lib/auth/current-user";
 import { probeMcpServer, type McpProbeResult } from "@/lib/tenant/mcp-probe";
+import { secretEnvList } from "@/lib/tenant/secrets";
 
 function parseRestart(v: unknown): ConfigRestartMode {
   if (v === "always") return "always";
   if (v === "if-running") return "if-running";
   return "never";
+}
+
+/**
+ * 探测在管理端直连、不经容器 env，请求头里的 ${NAME} 引用需在此从凭据库解析
+ * （与容器注入同源：启用项）；变量缺失时保留字面量，与 OpenClaw 行为一致。
+ * 解析出的明文只用于本次探测请求，不写日志、不回传前端（2026-12-11）。
+ */
+async function resolveProbeHeaders(headers?: Record<string, string>): Promise<Record<string, string> | undefined> {
+  if (!headers || !Object.values(headers).some((v) => String(v).includes("${"))) return headers;
+  const env = new Map(await secretEnvList());
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(headers)) {
+    out[k] = String(v).replace(/\$\{([A-Z][A-Z0-9_]{0,127})\}/g, (m, n: string) => env.get(n) ?? m);
+  }
+  return out;
 }
 
 /**
@@ -66,7 +82,7 @@ export async function POST(request: Request) {
     if (body.action === "probe") {
       if (!body.url) throw new Error("缺少 url");
       const transport = body.transport === "sse" || body.transport === "streamable-http" ? body.transport : "auto";
-      const result: McpProbeResult = await probeMcpServer(body.url, transport, body.headers);
+      const result: McpProbeResult = await probeMcpServer(body.url, transport, await resolveProbeHeaders(body.headers));
       await logOperation({
         module: "租户管理",
         operType: OperType.QUERY,
