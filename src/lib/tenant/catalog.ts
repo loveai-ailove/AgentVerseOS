@@ -421,18 +421,46 @@ export async function tenantEnvArgs(): Promise<string[]> {
   return (await tenantEnvList()).flatMap(([k, v]) => ["-e", `${k}=${v}`]);
 }
 
-/** 容器当前 env 是否已含全部所需变量（决定 restart 即可，还是必须重建注入） */
-export async function containerHasTenantEnv(name: string): Promise<boolean> {
-  const need = (await tenantEnvList()).map(([k]) => k);
-  if (!need.length) return true;
+/** 容器 env 与期望注入值的对比结果（只含变量名，不含值） */
+export interface TenantEnvDiff {
+  /** 应注入但容器里缺失的变量 */
+  missing: string[];
+  /** 容器里已有、但值与凭据库/模型目录期望不一致的变量（改值后旧容器仍用旧值） */
+  stale: string[];
+}
+
+/**
+ * 容器 env 与 tenantEnvList 期望值逐项对比（名 + 值，2026-12-11）。
+ * docker restart 改不了 env：缺变量或值不一致都必须重建注入。
+ * 容器不存在 / inspect 失败时视为全部缺失（与旧 containerHasTenantEnv=false 语义一致）。
+ */
+export async function tenantEnvDiff(name: string): Promise<TenantEnvDiff> {
+  const need = await tenantEnvList();
+  if (!need.length) return { missing: [], stale: [] };
   const { code, stdout } = await run(
     "docker",
     ["inspect", "-f", "{{range .Config.Env}}{{println .}}{{end}}", name],
     30_000,
   );
-  if (code !== 0) return false;
-  const have = new Set(stdout.split("\n").map((l) => l.split("=")[0]));
-  return need.every((k) => have.has(k));
+  if (code !== 0) return { missing: need.map(([k]) => k), stale: [] };
+  const have = new Map<string, string>();
+  for (const line of stdout.split("\n")) {
+    const i = line.indexOf("=");
+    if (i > 0) have.set(line.slice(0, i), line.slice(i + 1));
+  }
+  const missing: string[] = [];
+  const stale: string[] = [];
+  for (const [k, v] of need) {
+    if (!have.has(k)) missing.push(k);
+    else if (have.get(k) !== v) stale.push(k);
+  }
+  return { missing, stale };
+}
+
+/** 容器 env 是否与期望完全一致（名 + 值）：决定 restart 即可，还是必须重建注入 */
+export async function containerHasTenantEnv(name: string): Promise<boolean> {
+  const d = await tenantEnvDiff(name);
+  return d.missing.length === 0 && d.stale.length === 0;
 }
 
 /**

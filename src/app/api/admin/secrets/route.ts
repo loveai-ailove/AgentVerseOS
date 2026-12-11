@@ -30,7 +30,7 @@ import {
  * POST { action?: "save"|"delete"|"apply", ... }：
  *   - save（默认）：{ id?, name, value?, category?, note?, enabled? }（value 留空=不改）
  *   - delete：{ id }
- *   - apply：把凭据注入全部运行中租户容器（缺 env 的容器重建；返回 applied/failed）
+ *   - apply：把凭据注入全部运行中租户容器（缺 env 或值过期的容器重建；返回 applied/failed）
  * 值只写库（加密），接口永不回传明文。
  */
 export async function GET() {
@@ -70,7 +70,7 @@ export async function POST(request: Request) {
       return NextResponse.json({ status: "deleted", name: r.name });
     }
 
-    // 注入全部运行中租户容器（缺 env 才重建，已有全部变量则跳过）
+    // 注入全部运行中租户容器（env 名+值与期望完全一致才跳过，缺变量或值过期都重建，2026-12-11）
     if (body.action === "apply") {
       // tenant 可选：只注入指定租户（技能/插件绑定密钥后的即时生效），缺省 = 全部 ACTIVE
       const tenantId = String(body.tenant || "").trim();
@@ -94,7 +94,7 @@ export async function POST(request: Request) {
             continue;
           }
           if (state === "stopped") {
-            // 停止的容器直接 start 前提是 env 已齐全，否则重建后再停回休眠
+            // 停止的容器直接 start 前提是 env 名+值已齐全，否则重建后再停回休眠
             if (await containerHasTenantEnv(name)) {
               skipped.push(t.id);
               continue;

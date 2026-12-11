@@ -20,6 +20,14 @@ interface SecretRow {
   masked: string;
 }
 
+/** 凭据注入汇总（容器 env vs 期望，2026-12-11）：只统计数量，不含值 */
+interface InjectSummary {
+  total: number;
+  missing: number;
+  stale: number;
+  noContainer: number;
+}
+
 const CATEGORIES = [
   { v: "skill", label: "技能" },
   { v: "plugin", label: "插件" },
@@ -33,6 +41,7 @@ export function TenantSecretManager() {
   const [error, setError] = useState("");
   const [msg, setMsg] = useState("");
   const [applying, setApplying] = useState(false);
+  const [inject, setInject] = useState<InjectSummary | null>(null);
 
   const [editing, setEditing] = useState<SecretRow | "new" | null>(null);
   const [name, setName] = useState("");
@@ -53,6 +62,21 @@ export function TenantSecretManager() {
       setError((e as Error).message);
     } finally {
       setLoading(false);
+    }
+    // 注入状态汇总（独立接口，无权限/异常时静默降级，不阻塞凭据列表）
+    try {
+      const s = await adminFetch<{ tenants: Array<{ status: string; missing: string[]; stale: string[] }> }>(
+        "/api/admin/secrets/inject-status",
+      );
+      const rs = s.tenants ?? [];
+      setInject({
+        total: rs.length,
+        missing: rs.filter((r) => r.missing.length > 0).length,
+        stale: rs.filter((r) => r.stale.length > 0).length,
+        noContainer: rs.filter((r) => r.status === "no-container").length,
+      });
+    } catch {
+      setInject(null);
     }
   }, []);
 
@@ -133,7 +157,7 @@ export function TenantSecretManager() {
   const applyAll = async () => {
     if (
       !confirm(
-        "将把凭据库（启用项）注入全部租户容器：缺环境变量的运行中容器会被重建（约 10–30 秒/个，期间服务短暂不可用），停止的容器保持停止。继续？",
+        "将把凭据库（启用项）注入全部租户容器：缺环境变量或值过期的运行中容器会被重建（约 10–30 秒/个，期间服务短暂不可用），停止的容器保持停止。继续？",
       )
     )
       return;
@@ -149,6 +173,7 @@ export function TenantSecretManager() {
         `注入完成：重建 ${d.applied.length} 个${d.applied.length ? `（${d.applied.join("、")}）` : ""}，跳过 ${d.skipped.length} 个` +
           (d.failed.length ? `，失败 ${d.failed.length} 个（${d.failed.map((f) => `${f.id}: ${f.error}`).join("；")}）` : ""),
       );
+      await load(); // 刷新注入状态汇总
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -168,6 +193,21 @@ export function TenantSecretManager() {
         <code className="mx-1 rounded bg-white/70 px-1">{"${NAME}"}</code>
         引用，绝不落明文（这些配置段会随模板同步下发，写真实值既不安全也会被覆盖）。
       </div>
+
+      {inject && (inject.missing > 0 || inject.stale > 0) && (
+        <div className="rounded-xl border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs text-amber-800">
+          凭据注入：{inject.missing > 0 && `${inject.missing} 个租户缺变量`}
+          {inject.missing > 0 && inject.stale > 0 && "、"}
+          {inject.stale > 0 && `${inject.stale} 个租户值过期`}
+          ——新建/改值/启用凭据不会自动更新已有容器。点上方「注入全部租户容器」，或到「配置同步」页按租户「注入凭据」（需重建容器）。
+        </div>
+      )}
+      {inject && inject.missing === 0 && inject.stale === 0 && (
+        <div className="rounded-xl border border-emerald-100 bg-emerald-50/60 px-4 py-2.5 text-xs text-emerald-700">
+          全部 {inject.total} 个租户的凭据均已注入且与凭据库一致
+          {inject.noContainer > 0 && `（另有 ${inject.noContainer} 个租户尚无容器，下次开通时自动注入）`}。
+        </div>
+      )}
 
       <div className="flex flex-wrap items-center gap-2">
         <button onClick={openNew} className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700">

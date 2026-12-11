@@ -30,6 +30,15 @@ interface TemplateNameRow {
   active: boolean;
   updatedAt: string;
 }
+/** 凭据注入状态（容器 env vs 凭据库/模型目录期望，2026-12-11）：只有变量名，没有值 */
+interface EnvInjectRow {
+  tenantId: string;
+  label: string;
+  container: "running" | "stopped" | "missing";
+  status: "ok" | "pending" | "no-container";
+  missing: string[];
+  stale: string[];
+}
 
 const STATUS_BADGE: Record<string, { cls: string; text: string }> = {
   synced: { cls: "bg-emerald-50 text-emerald-600", text: "已同步" },
@@ -57,6 +66,9 @@ export function SyncStatusTable() {
   const [names, setNames] = useState<TemplateNameRow[]>([]);
   const [activeName, setActiveName] = useState("");
   const [tplName, setTplName] = useState("");
+  // 凭据注入对账（独立于文件 diff：凭据不进配置文件，只在容器 env 里）
+  const [envRows, setEnvRows] = useState<Record<string, EnvInjectRow>>({});
+  const [injecting, setInjecting] = useState<string | null>(null);
 
   useEffect(() => {
     adminFetch<{ names: TemplateNameRow[]; active: string }>("/api/admin/tenants/agent-template")
@@ -84,6 +96,45 @@ export function SyncStatusTable() {
   useEffect(() => {
     void load();
   }, [load]);
+
+  const loadEnv = useCallback(async () => {
+    try {
+      const d = await adminFetch<{ tenants: EnvInjectRow[] }>("/api/admin/secrets/inject-status");
+      setEnvRows(Object.fromEntries((d.tenants ?? []).map((r) => [r.tenantId, r])));
+    } catch {
+      setEnvRows({}); // 无权限/接口异常时不阻塞配置对账
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadEnv();
+  }, [loadEnv]);
+
+  /** 单租户注入凭据：复用凭据库 apply（名+值不齐的容器重建注入） */
+  const injectSecrets = async (tenantId: string) => {
+    if (!confirm(`向租户 ${tenantId} 注入凭据？缺变量或值过期的容器会被重建（约 10–30 秒，期间服务短暂不可用），停止的容器保持停止。`)) return;
+    setInjecting(tenantId);
+    setError("");
+    setMsg("");
+    try {
+      const d = await adminFetch<{ applied: string[]; skipped: string[]; failed: Array<{ id: string; error: string }> }>(
+        "/api/admin/secrets",
+        { body: { action: "apply", tenant: tenantId } },
+      );
+      setMsg(
+        d.applied.includes(tenantId)
+          ? `租户 ${tenantId} 凭据已注入（容器已重建）`
+          : d.failed.length
+            ? `租户 ${tenantId} 注入失败：${d.failed.map((f) => f.error).join("；")}`
+            : `租户 ${tenantId} 凭据已是最新，无需重建`,
+      );
+      await loadEnv();
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setInjecting(null);
+    }
+  };
 
   const sync = async (tenantIds: string[]) => {
     const target = tenantIds.length === 1 ? `租户 ${tenantIds[0]}` : `全部 ${data?.tenants.length ?? 0} 个租户`;
@@ -202,6 +253,7 @@ export function SyncStatusTable() {
               <th className="px-4 py-2 font-medium">状态 / 原因</th>
               <th className="px-4 py-2 font-medium">最近同步</th>
               <th className="px-4 py-2 font-medium">差异</th>
+              <th className="px-4 py-2 font-medium">凭据注入</th>
               <th className="px-4 py-2 text-right font-medium">操作</th>
             </tr>
           </thead>
@@ -209,6 +261,23 @@ export function SyncStatusTable() {
             {(data?.tenants ?? []).map((t) => {
               const badge = STATUS_BADGE[t.status];
               const isOpen = expanded === t.tenantId;
+              const env = envRows[t.tenantId];
+              const envParts = env
+                ? [
+                    env.missing.length ? `缺 ${env.missing.length} 个` : "",
+                    env.stale.length ? `值过期 ${env.stale.length} 个` : "",
+                  ].filter(Boolean)
+                : [];
+              const envTitle = env
+                ? env.status === "no-container"
+                  ? "容器尚未创建，下次开通/重建时自动注入"
+                  : env.status === "ok"
+                    ? `容器 env 与凭据库/模型目录期望一致${env.container === "stopped" ? "（容器休眠中，启动即生效）" : ""}`
+                    : [
+                        env.missing.length ? `缺失：${env.missing.join("、")}` : "",
+                        env.stale.length ? `值过期：${env.stale.join("、")}` : "",
+                      ].filter(Boolean).join("；")
+                : "";
               return (
                 <Fragment key={t.tenantId}>
                   <tr className="border-b border-gray-50 hover:bg-gray-50/50">
@@ -237,6 +306,19 @@ export function SyncStatusTable() {
                         <span className="text-xs text-gray-400">-</span>
                       )}
                     </td>
+                    <td className="px-4 py-2.5">
+                      {!env ? (
+                        <span className="text-xs text-gray-300">…</span>
+                      ) : env.status === "ok" ? (
+                        <span className="rounded-full bg-emerald-50 px-2 py-0.5 text-xs text-emerald-600" title={envTitle}>已注入</span>
+                      ) : env.status === "no-container" ? (
+                        <span className="rounded-full bg-gray-100 px-2 py-0.5 text-xs text-gray-500" title={envTitle}>无容器</span>
+                      ) : (
+                        <span className="rounded-full bg-amber-50 px-2 py-0.5 text-xs text-amber-600" title={envTitle}>
+                          {envParts.join(" · ")}
+                        </span>
+                      )}
+                    </td>
                     <td className="px-4 py-2.5 text-right">
                       <div className="flex justify-end gap-1.5">
                         <button
@@ -245,6 +327,14 @@ export function SyncStatusTable() {
                           className="rounded-lg bg-blue-50 px-3 py-1.5 text-xs font-medium text-blue-600 hover:bg-blue-100 disabled:opacity-50"
                         >
                           同步此租户
+                        </button>
+                        <button
+                          disabled={busy || injecting !== null || !env || env.status !== "pending"}
+                          onClick={() => injectSecrets(t.tenantId)}
+                          title={env?.status === "pending" ? "重建容器注入最新凭据（缺变量或值过期）" : "凭据已注入或无容器"}
+                          className="rounded-lg bg-indigo-50 px-3 py-1.5 text-xs font-medium text-indigo-600 hover:bg-indigo-100 disabled:opacity-50"
+                        >
+                          {injecting === t.tenantId ? "注入中…" : "注入凭据"}
                         </button>
                         {t.status === "failed" && (
                           <button
@@ -260,7 +350,7 @@ export function SyncStatusTable() {
                   </tr>
                   {isOpen && (
                     <tr className="border-b border-gray-50 bg-gray-50/60">
-                      <td colSpan={5} className="px-4 py-3">
+                      <td colSpan={6} className="px-4 py-3">
                         <div className="space-y-2">
                           <div className="text-xs text-gray-400">
                             差异明细（模板 vs 租户当前文件；同步 = 以模板为准整体替换）：
@@ -293,7 +383,7 @@ export function SyncStatusTable() {
               );
             })}
             {data && data.tenants.length === 0 && (
-              <tr><td colSpan={5} className="px-4 py-10 text-center text-sm text-gray-400">暂无租户</td></tr>
+              <tr><td colSpan={6} className="px-4 py-10 text-center text-sm text-gray-400">暂无租户</td></tr>
             )}
           </tbody>
         </table>
@@ -304,6 +394,7 @@ export function SyncStatusTable() {
         per-tenant 字段（认证密钥 / 网段等）不参与对账也不会被覆盖；数据面（用户记忆/会话）严禁触碰。
         同步前自动在租户目录内留 .pre-edit 快照，失败可回滚。选中非活跃模板时，对账与下发均按选中项；
         切换活跃模板后租户不会自动同步，需在此页显式「同步全部租户」。
+        「凭据注入」列单独对账容器 env（凭据不进配置文件）：缺变量或值过期需点「注入凭据」重建容器，文件同步不会带上它。
       </p>
     </div>
   );
