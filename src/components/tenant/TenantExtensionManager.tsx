@@ -66,6 +66,8 @@ interface PkgRow {
   sourceType: string;
   displayName: string | null;
   version: string | null;
+  /** 技能依赖声明（requirements.txt 写法）；自研技能宿主目录有 requirements.txt 时以文件为准 */
+  deps: string | null;
   note: string | null;
   enabled: boolean;
   createdBy: string | null;
@@ -95,6 +97,52 @@ interface LocalSkillRow {
   files: number;
   bytes: number;
   mtime: string;
+  deps?: string;
+}
+/** 技能依赖总览（/api/admin/skill-deps，2026-12-11） */
+interface DepsRelease {
+  id: string;
+  createdAt: string;
+  status: "building" | "verified" | "failed";
+  active: boolean;
+  pythonVersion?: string;
+  packages: number;
+  sizeBytes: number;
+  isolated: string[];
+  error?: string;
+  verifyProblems?: string[];
+  migrated?: boolean;
+}
+interface DepsJob {
+  id: string;
+  status: "running" | "done" | "failed";
+  startedAt: string;
+  finishedAt?: string;
+  lines: string[];
+  error?: string;
+  releaseId?: string;
+}
+interface DepsSkill {
+  packageId: number;
+  name: string;
+  deps: string;
+  source: "file" | "list";
+  mode: "none" | "shared" | "isolated";
+  state: "ok" | "stale" | "unbuilt";
+  missing: string[];
+}
+interface DepsOverview {
+  dir: string;
+  base: string;
+  settings: { indexUrl: string };
+  active: string | null;
+  releases: DepsRelease[];
+  job: DepsJob | null;
+  upToDate: boolean;
+  changed: string[];
+  skills: DepsSkill[];
+  needsMigration: boolean;
+  issues: string[];
 }
 
 const PAGE_SIZE = 10;
@@ -158,7 +206,7 @@ export function TenantExtensionManager({ tenant }: { tenant: string }) {
   const [pkgForce, setPkgForce] = useState(false);
   const pkgFileRef = useRef<HTMLInputElement>(null);
   const [pkgCustom, setPkgCustom] = useState("");
-  const [deliverResult, setDeliverResult] = useState<{ summary: Record<string, number>; results: DeliverResult[] } | null>(null);
+  const [deliverResult, setDeliverResult] = useState<{ summary: Record<string, number>; results: DeliverResult[]; depsNotices?: string[] } | null>(null);
   /** 卸载不在标准清单里的技能：技能目录名（逗号分隔） */
   const [pkgRemoveNames, setPkgRemoveNames] = useState("");
   const [uninstallResult, setUninstallResult] = useState<{ summary: Record<string, number>; results: UninstallResult[] } | null>(null);
@@ -170,6 +218,15 @@ export function TenantExtensionManager({ tenant }: { tenant: string }) {
   const [localSkillsDir, setLocalSkillsDir] = useState("");
   const [localBusy, setLocalBusy] = useState<string | null>(null);
   const localFileRef = useRef<HTMLInputElement>(null);
+  // 技能依赖（版本化的公共依赖 + 技能专属依赖，2026-12-11）
+  const [deps, setDeps] = useState<DepsOverview | null>(null);
+  const [depsBusy, setDepsBusy] = useState<string | null>(null);
+  const [depsBaseDraft, setDepsBaseDraft] = useState("");
+  const [depsBaseDirty, setDepsBaseDirty] = useState(false);
+  const [depsIndexDraft, setDepsIndexDraft] = useState("");
+  const [depsEditor, setDepsEditor] = useState<PkgRow | null>(null);
+  const [depsEditorText, setDepsEditorText] = useState("");
+  const depsPollRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // 配置编辑
   const [configItem, setConfigItem] = useState<Item | null>(null);
@@ -514,7 +571,7 @@ export function TenantExtensionManager({ tenant }: { tenant: string }) {
   }, [view, isAll, loadPackages]);
 
   /** 加入标准清单（不是立即安装） */
-  const addToPackage = async (specRaw: string, displayName?: string, version?: string) => {
+  const addToPackage = async (specRaw: string, displayName?: string, version?: string, deps?: string) => {
     const spec = specRaw.trim();
     if (!spec) return;
     setPkgBusy("add:" + spec);
@@ -522,7 +579,7 @@ export function TenantExtensionManager({ tenant }: { tenant: string }) {
     setMsg("");
     try {
       await adminFetch("/api/admin/packages", {
-        body: { action: "create", kind: pkgKind, spec, displayName, version },
+        body: { action: "create", kind: pkgKind, spec, displayName, version, deps },
       });
       setPkgCustom("");
       await loadPackages();
@@ -630,12 +687,13 @@ export function TenantExtensionManager({ tenant }: { tenant: string }) {
     setMsg("正在下发…（逐个租户串行安装，可能需要 1-3 分钟）");
     setDeliverResult(null);
     try {
-      const d = await adminFetch<{ summary: Record<string, number>; results: DeliverResult[] }>("/api/admin/packages", {
+      const d = await adminFetch<{ summary: Record<string, number>; results: DeliverResult[]; depsNotices?: string[] }>("/api/admin/packages", {
         body: { action: "deliver", ids, targets: pkgTarget === "all" ? "all" : [pkgTarget], force: pkgForce },
       });
-      setDeliverResult({ summary: d.summary || {}, results: d.results || [] });
+      setDeliverResult({ summary: d.summary || {}, results: d.results || [], depsNotices: d.depsNotices });
       setMsg(
-        `下发完成：安装 ${d.summary?.installed ?? 0}，待办 ${d.summary?.pending ?? 0}，已是最新 ${d.summary?.skipped ?? 0}，失败 ${d.summary?.failed ?? 0}`,
+        `下发完成：安装 ${d.summary?.installed ?? 0}，待办 ${d.summary?.pending ?? 0}，已是最新 ${d.summary?.skipped ?? 0}，失败 ${d.summary?.failed ?? 0}` +
+          (d.depsNotices?.length ? `。依赖提示 ${d.depsNotices.length} 条（见下方结果）` : ""),
       );
       setPkgSelected(new Set());
       await loadPackages();
@@ -741,6 +799,98 @@ export function TenantExtensionManager({ tenant }: { tenant: string }) {
     }
   };
 
+  // ---------- 技能依赖 ----------
+  const loadDeps = useCallback(async () => {
+    const d = await adminFetch<DepsOverview>("/api/admin/skill-deps");
+    setDeps(d);
+    if (!depsBaseDirty) setDepsBaseDraft(d.base);
+    setDepsIndexDraft((prev) => prev || d.settings.indexUrl);
+    if (depsPollRef.current) clearTimeout(depsPollRef.current);
+    // 生成任务在后台执行：进行中时每 3 秒刷新一次进度
+    if (d.job?.status === "running") depsPollRef.current = setTimeout(() => void loadDeps(), 3000);
+  }, [depsBaseDirty]);
+
+  useEffect(() => {
+    if (view === "hub" && isAll && kind === "skills") void loadDeps().catch((e) => setError((e as Error).message));
+    return () => {
+      if (depsPollRef.current) clearTimeout(depsPollRef.current);
+    };
+  }, [view, isAll, kind, loadDeps]);
+
+  const depsAction = async (action: string, body: Record<string, unknown> = {}): Promise<boolean> => {
+    setDepsBusy(action + (body.id ? ":" + String(body.id) : ""));
+    setError("");
+    setMsg("");
+    try {
+      await adminFetch("/api/admin/skill-deps", { body: { action, ...body } });
+      await loadDeps();
+      return true;
+    } catch (e) {
+      setError((e as Error).message);
+      return false;
+    } finally {
+      setDepsBusy(null);
+    }
+  };
+
+  const saveDepsBase = async () => {
+    if (await depsAction("saveBase", { base: depsBaseDraft })) {
+      setDepsBaseDirty(false);
+      setMsg("基础依赖清单已保存；点「生成新版本」并校验通过后才对各租户生效");
+    }
+  };
+
+  const openDepsEditor = (row: PkgRow) => {
+    setDepsEditor(row);
+    setDepsEditorText(row.deps || "");
+  };
+
+  /** 打开中的依赖声明弹窗是否以技能包里的 requirements.txt 为准（是则只读） */
+  const depsEditorFileSourced = !!depsEditor && deps?.skills.find((x) => x.packageId === depsEditor.id)?.source === "file";
+
+  const saveDepsEditor = async () => {
+    const row = depsEditor;
+    if (!row) return;
+    setPkgBusy("deps:" + row.id);
+    setError("");
+    setMsg("");
+    try {
+      await adminFetch("/api/admin/packages", { body: { action: "update", id: row.id, deps: depsEditorText } });
+      setDepsEditor(null);
+      await loadPackages();
+      await loadDeps();
+      setMsg(`已保存 ${row.spec} 的依赖声明；到「技能依赖」点「生成新版本」后生效`);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setPkgBusy(null);
+    }
+  };
+
+  /** 标准清单里的依赖状态标记 */
+  const depsBadge = (p: PkgRow) => {
+    const s = deps?.skills.find((x) => x.packageId === p.id);
+    if (!s) return <span className="text-xs text-gray-400">无</span>;
+    const detail = s.missing.length ? `缺少：${s.missing.join("、")}` : s.deps.split("\n").join("、");
+    if (s.state !== "ok") {
+      return (
+        <span className="cursor-help rounded bg-amber-50 px-1.5 py-0.5 text-xs text-amber-600" title={detail}>
+          {s.state === "unbuilt" ? "未生成" : "待生成"}
+          {s.missing.length ? `（缺 ${s.missing.length}）` : ""}
+        </span>
+      );
+    }
+    return s.mode === "isolated" ? (
+      <span className="cursor-help rounded bg-orange-50 px-1.5 py-0.5 text-xs text-orange-600" title={`与公共依赖版本冲突，使用专属依赖。${detail}`}>
+        独立环境
+      </span>
+    ) : (
+      <span className="cursor-help rounded bg-emerald-50 px-1.5 py-0.5 text-xs text-emerald-600" title={detail}>
+        公共依赖
+      </span>
+    );
+  };
+
   // ---------- 自研技能（local-skills，2026-12-04） ----------
   const loadLocalSkills = useCallback(async () => {
     try {
@@ -764,12 +914,16 @@ export function TenantExtensionManager({ tenant }: { tenant: string }) {
       const fd = new FormData();
       fd.append("file", file);
       const r = await fetch("/api/admin/local-skills", { method: "POST", body: fd });
-      const d = (await r.json().catch(() => ({}))) as { slug?: string; version?: string; files?: number; error?: string };
+      const d = (await r.json().catch(() => ({}))) as { slug?: string; version?: string; files?: number; error?: string; deps?: string; depsIssues?: string[] };
       if (!r.ok || !d.slug) throw new Error(d.error || `HTTP ${r.status}`);
       await loadLocalSkills();
       setMsg(
         `自研技能 ${d.slug} 导入完成（${d.files ?? 0} 文件${d.version ? `，v${d.version}` : ""}）。` +
-          `容器挂载路径 /opt/local-skills/${d.slug}：新技能点下方「加入标准清单」再选中下发；已在清单里的技能直接选中下发即可更新到各租户（不用勾「强制」）。`,
+          `容器挂载路径 /opt/local-skills/${d.slug}：新技能点下方「加入标准清单」再选中下发；已在清单里的技能直接选中下发即可更新到各租户（不用勾「强制」）。` +
+          (d.deps
+            ? ` 依赖声明（${d.deps.split("\n").length} 行）已随技能包读入；该技能的依赖状态见「技能依赖」面板，缺依赖时在那里点「生成新版本」。`
+            : "") +
+          (d.depsIssues?.length ? ` 注意：${d.depsIssues.join("；")}` : ""),
       );
     } catch (e) {
       setError((e as Error).message);
@@ -779,7 +933,7 @@ export function TenantExtensionManager({ tenant }: { tenant: string }) {
   };
 
   const addLocalToPackage = (s: LocalSkillRow) => {
-    void addToPackage(`/opt/local-skills/${s.slug}`, s.name || s.slug, s.version);
+    void addToPackage(`/opt/local-skills/${s.slug}`, s.name || s.slug, s.version, s.deps);
   };
 
   const removeLocalSkillRow = async (s: LocalSkillRow) => {
@@ -1627,6 +1781,7 @@ export function TenantExtensionManager({ tenant }: { tenant: string }) {
                       </th>
                       <th className="px-4 py-2 font-medium">名称 / 来源</th>
                       <th className="hidden px-4 py-2 font-medium md:table-cell">覆盖率</th>
+                      {pkgKind === "skill" && <th className="hidden px-4 py-2 font-medium md:table-cell">依赖</th>}
                       <th className="px-4 py-2 font-medium">状态</th>
                       <th className="px-4 py-2 text-right font-medium">操作</th>
                     </tr>
@@ -1634,14 +1789,14 @@ export function TenantExtensionManager({ tenant }: { tenant: string }) {
                   <tbody>
                     {pkgLoading && (
                       <tr>
-                        <td colSpan={5} className="px-4 py-10 text-center text-sm text-gray-400">
+                        <td colSpan={pkgKind === "skill" ? 6 : 5} className="px-4 py-10 text-center text-sm text-gray-400">
                           加载清单…
                         </td>
                       </tr>
                     )}
                     {!pkgLoading && pkgList.length === 0 && (
                       <tr>
-                        <td colSpan={5} className="px-4 py-10 text-center text-sm text-gray-400">
+                        <td colSpan={pkgKind === "skill" ? 6 : 5} className="px-4 py-10 text-center text-sm text-gray-400">
                           清单为空：搜下方结果点「加入标准清单」，或直接填来源加入
                         </td>
                       </tr>
@@ -1692,6 +1847,7 @@ export function TenantExtensionManager({ tenant }: { tenant: string }) {
                             <span className="ml-1 text-gray-400">未覆盖 {pkgTotalTenants - p.stats.installed - p.stats.pending - p.stats.failed}</span>
                           )}
                         </td>
+                        {pkgKind === "skill" && <td className="hidden px-4 py-2.5 md:table-cell">{depsBadge(p)}</td>}
                         <td className="px-4 py-2.5">
                           <span
                             className={`rounded px-2 py-0.5 text-xs ${p.enabled ? "bg-emerald-50 text-emerald-600" : "bg-gray-100 text-gray-500"}`}
@@ -1715,6 +1871,16 @@ export function TenantExtensionManager({ tenant }: { tenant: string }) {
                               className="ml-3 text-xs text-gray-600 hover:underline disabled:opacity-50"
                             >
                               改版本
+                            </button>
+                          )}
+                          {p.kind === "skill" && (
+                            <button
+                              disabled={pkgBusy === "deps:" + p.id}
+                              onClick={() => openDepsEditor(p)}
+                              title="声明这个技能需要的 Python 包（每行一个，可带版本号）；留空 = 只用公共依赖"
+                              className="ml-3 text-xs text-gray-600 hover:underline disabled:opacity-50"
+                            >
+                              依赖声明
                             </button>
                           )}
                           <button
@@ -1749,6 +1915,15 @@ export function TenantExtensionManager({ tenant }: { tenant: string }) {
                 </div>
               )}
 
+              {deliverResult?.depsNotices && deliverResult.depsNotices.length > 0 && (
+                <div className="space-y-1 rounded-xl bg-amber-50 px-4 py-3 text-xs text-amber-700">
+                  <div className="font-medium">技能已下发，但依赖还没准备好（技能运行时会找不到这些包）：</div>
+                  {deliverResult.depsNotices.map((t, i) => (
+                    <div key={i}>{t}</div>
+                  ))}
+                </div>
+              )}
+
               {uninstallResult && (
                 <div className="space-y-1 rounded-xl bg-gray-50 px-4 py-3 text-xs">
                   <div className="text-gray-600">
@@ -1763,6 +1938,231 @@ export function TenantExtensionManager({ tenant }: { tenant: string }) {
                         {r.tenantId} · {r.name} · {r.status === "failed" ? `失败：${r.error || "未知错误"}` : "已删除"}
                       </div>
                     ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {isAll && kind === "skills" && (
+            <div className="space-y-3 rounded-2xl bg-white p-4 shadow-sm ring-1 ring-gray-100">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div>
+                  <div className="text-sm font-semibold text-gray-800">技能依赖</div>
+                  <div className="mt-0.5 text-xs text-gray-400">
+                    所有租户共用一份公共依赖（按版本生成、校验通过后启用，可回滚）；技能声明的依赖与公共依赖版本冲突时，该技能使用自己的专属依赖。修改基础清单或技能的依赖声明后点「生成新版本」，不用重启容器。
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-xs text-gray-500" title={deps?.dir}>
+                    当前版本：<span className="font-mono">{deps?.active || "无"}</span>
+                  </span>
+                  <button
+                    disabled={!deps || !!depsBusy || deps.needsMigration || deps.job?.status === "running"}
+                    onClick={() => void depsAction("generate")}
+                    title="按基础清单和各技能的依赖声明生成新版本：生成 → 在生效镜像里校验 → 自动启用"
+                    className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
+                  >
+                    {deps?.job?.status === "running" ? "生成中…" : "生成新版本"}
+                  </button>
+                </div>
+              </div>
+
+              {deps?.needsMigration && (
+                <div className="rounded-lg bg-rose-50 px-3 py-2 text-xs text-rose-600">
+                  依赖目录还是旧结构（_deps/python 是实体目录，不是指向版本的链接），需要先迁移为版本目录，才能生成和切换版本。
+                </div>
+              )}
+
+              {deps && !deps.upToDate && !deps.needsMigration && (
+                <div className="rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-700">
+                  {deps.active ? "依赖声明有变化，需要生成新版本：" : "还没有生成过依赖，生成后技能才能用到这些包："}
+                  {deps.changed.join("、")}
+                </div>
+              )}
+
+              {deps?.job && (
+                <div className={`rounded-lg px-3 py-2 text-xs ${deps.job.status === "failed" ? "bg-red-50 text-red-600" : deps.job.status === "running" ? "bg-indigo-50 text-indigo-700" : "bg-gray-50 text-gray-600"}`}>
+                    <div className="font-medium">
+                      {deps.job.status === "running" ? "生成进度（每 3 秒刷新）" : deps.job.status === "failed" ? `生成失败：${deps.job.error || ""}` : deps.job.error ? `${deps.job.error}（版本 ${deps.job.releaseId}）` : `生成完成：已启用版本 ${deps.job.releaseId}`}
+                    </div>
+                    <pre className="mt-1 max-h-48 overflow-auto whitespace-pre-wrap font-mono text-[11px] leading-5">
+                      {deps.job.lines.slice(-14).join("\n")}
+                    </pre>
+                  </div>
+              )}
+
+              {deps && (
+                <div className="grid gap-4 border-t border-gray-100 pt-3 lg:grid-cols-2">
+                  <div className="space-y-2">
+                    <div className="text-xs font-medium text-gray-600">基础依赖清单（所有技能共用的包）</div>
+                    <textarea
+                      value={depsBaseDraft}
+                      onChange={(e) => {
+                        setDepsBaseDraft(e.target.value);
+                        setDepsBaseDirty(true);
+                      }}
+                      rows={10}
+                      spellCheck={false}
+                      placeholder="每行一个 Python 包，可带版本要求，例如 pandas、openpyxl>=3.1"
+                      className="w-full rounded-lg border border-gray-200 px-3 py-2 font-mono text-xs"
+                    />
+                    <div className="flex flex-wrap items-center gap-2 text-xs text-gray-400">
+                      <button
+                        disabled={!depsBaseDirty || !!depsBusy}
+                        onClick={() => void saveDepsBase()}
+                        className="rounded-lg bg-gray-100 px-3 py-1.5 font-medium text-gray-600 hover:bg-gray-200 disabled:opacity-40"
+                      >
+                        保存基础清单
+                      </button>
+                      <span>保存后不会立即生效，需点「生成新版本」</span>
+                    </div>
+                    <div className="pt-2 text-xs font-medium text-gray-600">pip 源地址（生成依赖时使用）</div>
+                    <div className="flex gap-2">
+                      <input
+                        value={depsIndexDraft}
+                        onChange={(e) => setDepsIndexDraft(e.target.value)}
+                        className="w-full rounded-lg border border-gray-200 px-3 py-1.5 font-mono text-xs"
+                      />
+                      <button
+                        disabled={!!depsBusy || depsIndexDraft === deps.settings.indexUrl}
+                        onClick={() => void depsAction("saveSettings", { indexUrl: depsIndexDraft })}
+                        className="rounded-lg bg-gray-100 px-3 py-1.5 text-xs font-medium text-gray-600 hover:bg-gray-200 disabled:opacity-40"
+                      >
+                        保存
+                      </button>
+                    </div>
+                    {deps.issues.length > 0 && (
+                      <div className="rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-700">
+                        清单里有无法识别、已被忽略的行：{deps.issues.join("；")}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="space-y-3">
+                    <div className="text-xs font-medium text-gray-600">版本（默认保留最近 3 个旧版本）</div>
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left text-xs">
+                        <thead>
+                          <tr className="border-b border-gray-100 text-gray-400">
+                            <th className="px-2 py-1.5 font-medium">版本</th>
+                            <th className="px-2 py-1.5 font-medium">包 / 大小</th>
+                            <th className="px-2 py-1.5 font-medium">状态</th>
+                            <th className="px-2 py-1.5 text-right font-medium">操作</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {deps.releases.length === 0 && (
+                            <tr>
+                              <td colSpan={4} className="px-2 py-4 text-center text-gray-400">
+                                还没有版本
+                              </td>
+                            </tr>
+                          )}
+                          {deps.releases.map((r) => (
+                            <tr key={r.id} className="border-b border-gray-50">
+                              <td className="px-2 py-1.5">
+                                <div className="font-mono text-gray-700">{r.id}</div>
+                                <div className="text-[11px] text-gray-400">
+                                  {new Date(r.createdAt).toLocaleString("zh-CN", { hour12: false })}
+                                  {r.pythonVersion ? ` · Python ${r.pythonVersion}` : ""}
+                                </div>
+                              </td>
+                              <td className="px-2 py-1.5 text-gray-600">
+                                {r.packages} 个 · {fmtBytes(r.sizeBytes)}
+                                {r.isolated.length > 0 && <div className="text-[11px] text-orange-500">专属依赖：{r.isolated.join("、")}</div>}
+                              </td>
+                              <td className="px-2 py-1.5">
+                                {r.status === "verified" ? (
+                                  <span className={`rounded px-1.5 py-0.5 ${r.active ? "bg-emerald-50 text-emerald-600" : "bg-gray-100 text-gray-500"}`}>
+                                    {r.active ? "生效中" : "已校验"}
+                                  </span>
+                                ) : (
+                                  <span
+                                    className="cursor-help rounded bg-red-50 px-1.5 py-0.5 text-red-600"
+                                    title={[r.error, ...(r.verifyProblems || [])].filter(Boolean).join("\n")}
+                                  >
+                                    {r.status === "building" ? "生成中" : r.error === "校验未通过" ? "校验未通过" : "生成失败"}
+                                  </span>
+                                )}
+                              </td>
+                              <td className="whitespace-nowrap px-2 py-1.5 text-right">
+                                {!r.active && r.status === "verified" && (
+                                  <button
+                                    disabled={!!depsBusy}
+                                    onClick={() => void depsAction("activate", { id: r.id })}
+                                    title="把公共依赖切到这个版本（回滚）；租户新启动的 Python 进程立即使用，运行中的进程不受影响"
+                                    className="text-indigo-600 hover:underline disabled:opacity-50"
+                                  >
+                                    {deps.active ? "回滚到此版本" : "启用"}
+                                  </button>
+                                )}
+                                {!r.active && r.status !== "building" && (
+                                  <button
+                                    disabled={!!depsBusy}
+                                    onClick={() => {
+                                      if (confirm(`删除依赖版本 ${r.id}？只删除宿主机上的这个版本目录。`)) void depsAction("remove", { id: r.id });
+                                    }}
+                                    className="ml-3 text-red-600 hover:underline disabled:opacity-50"
+                                  >
+                                    删除
+                                  </button>
+                                )}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+
+                    <div className="text-xs font-medium text-gray-600">各技能的依赖归属</div>
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left text-xs">
+                        <thead>
+                          <tr className="border-b border-gray-100 text-gray-400">
+                            <th className="px-2 py-1.5 font-medium">技能</th>
+                            <th className="px-2 py-1.5 font-medium">声明</th>
+                            <th className="px-2 py-1.5 font-medium">状态</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {deps.skills.length === 0 && (
+                            <tr>
+                              <td colSpan={3} className="px-2 py-4 text-center text-gray-400">
+                                没有技能声明依赖：在标准清单里点「依赖声明」，或上传带 requirements.txt 的技能包
+                              </td>
+                            </tr>
+                          )}
+                          {deps.skills.map((s) => (
+                            <tr key={s.name} className="border-b border-gray-50">
+                              <td className="px-2 py-1.5 text-gray-700">
+                                {s.name}
+                                {s.source === "file" && <span className="ml-1 text-[11px] text-gray-400">（来自技能包）</span>}
+                              </td>
+                              <td className="max-w-xs truncate px-2 py-1.5 font-mono text-[11px] text-gray-500" title={s.deps}>
+                                {s.deps.split("\n").join("；")}
+                              </td>
+                              <td className="px-2 py-1.5">
+                                {s.state === "stale" ? (
+                                  <span className="text-amber-600" title="声明在上次生成后有变化">待生成</span>
+                                ) : s.state === "unbuilt" ? (
+                                  <span className="text-amber-600">未生成</span>
+                                ) : s.mode === "isolated" ? (
+                                  <span className="text-orange-600">独立环境</span>
+                                ) : (
+                                  <span className="text-emerald-600">公共依赖</span>
+                                )}
+                                {s.missing.length > 0 && (
+                                  <span className="ml-1 text-red-500" title={s.missing.join("\n")}>
+                                    缺 {s.missing.length}
+                                  </span>
+                                )}
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
                 </div>
               )}
             </div>
@@ -2043,6 +2443,48 @@ export function TenantExtensionManager({ tenant }: { tenant: string }) {
             >
               {pkgBusy ? "删除中…" : "删除"}
             </button>
+          </div>
+        </div>
+      </Modal>
+
+      {/* ---------- 技能依赖声明编辑 ---------- */}
+      <Modal open={!!depsEditor} onClose={() => setDepsEditor(null)} title={`依赖声明：${depsEditor?.displayName || depsEditor?.spec || ""}`} maxWidth="max-w-2xl">
+        <div className="space-y-3">
+          <p className="text-xs text-gray-500">
+            每行一个 Python 包，可带版本要求，例如 <code className="rounded bg-gray-100 px-1">pandas</code>、{" "}
+            <code className="rounded bg-gray-100 px-1">openpyxl&gt;=3.1</code>、<code className="rounded bg-gray-100 px-1">pillow==10.4.0</code>。
+            留空 = 只用公共依赖。保存后到「技能依赖」点「生成新版本」才生效。
+          </p>
+          <textarea
+            value={depsEditorText}
+            disabled={depsEditorFileSourced}
+            onChange={(e) => setDepsEditorText(e.target.value)}
+            rows={10}
+            spellCheck={false}
+            placeholder="pandas"
+            className="w-full rounded-lg border border-gray-200 px-3 py-2 font-mono text-xs disabled:bg-gray-50 disabled:text-gray-400"
+          />
+          {depsEditorFileSourced && (
+            <p className="text-xs text-amber-600">该自研技能的宿主目录里有 requirements.txt，以文件为准，这里只读。要修改请改文件或重新上传技能包。</p>
+          )}
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setDepsEditor(null)}
+              className="rounded-lg bg-gray-100 px-4 py-2 text-sm font-medium text-gray-600 hover:bg-gray-200"
+            >
+              取消
+            </button>
+            {!depsEditorFileSourced && (
+              <button
+                type="button"
+                disabled={!!pkgBusy}
+                onClick={() => void saveDepsEditor()}
+                className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700 disabled:opacity-50"
+              >
+                保存
+              </button>
+            )}
           </div>
         </div>
       </Modal>

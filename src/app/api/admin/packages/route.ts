@@ -4,6 +4,7 @@ import { requireApiPermission } from "@/lib/auth/api-auth";
 import { getCurrentUser } from "@/lib/auth/current-user";
 import { logOperation } from "@/lib/logger";
 import { OperType } from "@/generated/prisma/client";
+import { depsOverview } from "@/lib/tenant/skill-deps";
 import {
   createPackage,
   deletePackage,
@@ -20,8 +21,8 @@ import {
  * 标准插件/技能包清单（平台统一管控，2026-12-01；2026-12-03 二期：导出导入）
  * GET  → { items, totalTenants }  清单 + 覆盖率；?export=1 下载 packages.json
  * POST { action:
- *   "create",   kind, spec, displayName?, version?, note? }
- *   "update",   id, enabled? | displayName? | version? | note? }
+ *   "create",   kind, spec, displayName?, version?, deps?, note? }   deps=技能依赖声明（requirements.txt 写法）
+ *   "update",   id, enabled? | displayName? | version? | deps? | note? }
  *   "delete",   id, keepInstalled? }  → 技能默认同时从全部租户卸载；keepInstalled=true 仅移除清单；插件只移除清单
  *   "deliver",  ids: number[], targets: "all" | string[] }  → 运行中立即装 / 休眠记 pending
  *   "fill",     tenant }  → 手动触发某租户补装（运维兜底）
@@ -60,6 +61,7 @@ export async function POST(request: Request) {
       spec?: string;
       displayName?: string;
       version?: string;
+      deps?: string;
       note?: string;
       enabled?: boolean;
       targets?: "all" | string[];
@@ -80,6 +82,7 @@ export async function POST(request: Request) {
         spec: body.spec,
         displayName: body.displayName,
         version: body.version,
+        deps: body.deps,
         note: body.note,
         createdBy: user?.username ?? null,
       });
@@ -92,6 +95,7 @@ export async function POST(request: Request) {
         enabled: body.enabled,
         displayName: body.displayName,
         version: body.version,
+        deps: body.deps,
         note: body.note,
       });
       result = { item: row };
@@ -99,7 +103,8 @@ export async function POST(request: Request) {
       desc =
         `标准清单更新 ${row.spec}` +
         `${body.enabled !== undefined ? `（${body.enabled ? "启用" : "停用"}）` : ""}` +
-        `${body.version !== undefined ? `（指定版本 → ${row.version || "不指定"}）` : ""}`;
+        `${body.version !== undefined ? `（指定版本 → ${row.version || "不指定"}）` : ""}` +
+        `${body.deps !== undefined ? "（依赖声明）" : ""}`;
     } else if (action === "delete") {
       const id = Number(body.id);
       if (!Number.isInteger(id)) throw new Error("缺少 id");
@@ -120,8 +125,13 @@ export async function POST(request: Request) {
     } else if (action === "deliver") {
       const d = await deliverPackages(Array.isArray(body.ids) ? body.ids : [], body.targets === "all" ? "all" : Array.isArray(body.targets) ? body.targets : [], { force: !!body.force });
       const st = d.results.reduce<Record<string, number>>((m, r) => ((m[r.status] = (m[r.status] || 0) + 1), m), {});
-      result = { ...d, summary: st };
-      desc = `标准清单下发 ${(body.ids || []).length} 项 → ${d.tenants} 个租户（${body.force ? "强制重装" : "装 " + (st.installed || 0)} / 待办 ${st.pending || 0} / 跳过 ${st.skipped || 0} / 失败 ${st.failed || 0}）`;
+      // 下发的技能里有依赖声明尚未生成的：只提示，不自动生成
+      const delivered = new Set(d.results.map((r) => r.spec));
+      const depsNotices = (await depsOverview()).skills
+        .filter((s) => s.state !== "ok" && delivered.has(s.spec))
+        .map((s) => `${s.name}：${s.state === "unbuilt" ? "还没有生成过依赖" : "依赖声明在上次生成后有变化"}${s.missing.length ? `，缺少 ${s.missing.join("、")}` : ""}，请到「技能依赖」生成新版本`);
+      result = { ...d, summary: st, depsNotices };
+      desc = `${depsNotices.length ? `（提示：${depsNotices.join("；")}）` : ""}标准清单下发 ${(body.ids || []).length} 项 → ${d.tenants} 个租户（${body.force ? "强制重装" : "装 " + (st.installed || 0)} / 待办 ${st.pending || 0} / 跳过 ${st.skipped || 0} / 失败 ${st.failed || 0}）`;
     } else if (action === "fill") {
       const tenant = String(body.tenant || "").trim();
       if (!tenant) throw new Error("缺少 tenant");

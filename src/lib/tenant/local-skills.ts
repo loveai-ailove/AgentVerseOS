@@ -15,6 +15,7 @@ import os from "node:os";
 import crypto from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { env, stateRootDir } from "./docker";
+import { parseRequirements } from "./skill-deps";
 
 export const SKILL_MAX_BYTES = 100 * 1024 * 1024; // 压缩包 ≤100MB
 const FILE_MAX_BYTES = 50 * 1024 * 1024; // 单文件 ≤50MB
@@ -111,6 +112,10 @@ export interface ImportedSkill {
   bytes: number;
   skillSha256: string;
   targetDir: string;
+  /** 技能包根目录 requirements.txt 的内容（没有该文件时为空） */
+  deps: string;
+  /** requirements.txt 里有写法问题的行（已忽略） */
+  depsIssues: string[];
 }
 
 /** 压缩包条目名安全校验（防 zip-slip：绝对路径 / .. 穿越） */
@@ -216,7 +221,16 @@ export async function importSkillPackage(buf: Buffer, filename: string): Promise
     for (const junk of [".DS_Store", "__MACOSX", ".openclaw"]) {
       await fsp.rm(path.join(target, junk), { recursive: true, force: true }).catch(() => undefined);
     }
-    return { slug, name: fm.name, version: fm.version, displayName: fm.displayName, files, bytes, skillSha256, targetDir: target };
+    // 依赖声明：技能包根目录的 requirements.txt（2026-12-11）；生成依赖时以宿主目录里的这份文件为准
+    let deps = "";
+    const depsIssues: string[] = [];
+    try {
+      const reqStat = await fsp.stat(path.join(target, "requirements.txt"));
+      if (reqStat.size > 64 * 1024) depsIssues.push("requirements.txt 超过 64KB，未读取");
+      else deps = (await fsp.readFile(path.join(target, "requirements.txt"), "utf8")).trim();
+    } catch { /* 没有 requirements.txt = 只用公共依赖 */ }
+    if (deps) depsIssues.push(...parseRequirements(deps).issues);
+    return { slug, name: fm.name, version: fm.version, displayName: fm.displayName, files, bytes, skillSha256, targetDir: target, deps, depsIssues };
   } finally {
     await fsp.rm(tmpDir, { recursive: true, force: true }).catch(() => undefined);
   }
@@ -229,6 +243,8 @@ export interface LocalSkillInfo {
   mtime: Date;
   name?: string;
   version?: string;
+  /** 技能包自带 requirements.txt 时的内容 */
+  deps?: string;
 }
 
 export async function listLocalSkills(): Promise<LocalSkillInfo[]> {
@@ -252,12 +268,16 @@ export async function listLocalSkills(): Promise<LocalSkillInfo[]> {
     await walk(p);
     let name: string | undefined;
     let version: string | undefined;
+    let deps: string | undefined;
     try {
       const fm = parseSkillFrontmatter(await fsp.readFile(path.join(p, "SKILL.md"), "utf8"));
       name = fm.name;
       version = fm.version;
     } catch { /* SKILL.md 缺失/损坏：保留条目展示，name 留空 */ }
-    out.push({ slug: e.name, files, bytes, mtime: st.mtime, name, version });
+    try {
+      deps = (await fsp.readFile(path.join(p, "requirements.txt"), "utf8")).trim().slice(0, 4000) || undefined;
+    } catch { /* 没有依赖声明文件 */ }
+    out.push({ slug: e.name, files, bytes, mtime: st.mtime, name, version, deps });
   }
   return out.sort((a, b) => a.slug.localeCompare(b.slug));
 }

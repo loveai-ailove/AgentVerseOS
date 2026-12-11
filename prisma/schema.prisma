@@ -329,6 +329,9 @@ model OcPackage {
   sourceType  String   @default("clawhub") @map("source_type") @db.VarChar(16) // clawhub|npm|git|path|skills-sh
   displayName String?  @map("display_name") @db.VarChar(191)
   version     String?  @db.VarChar(64)
+  // 技能依赖声明（requirements.txt 写法，每行一个包）；仅 kind=skill 有意义。
+  // 自研技能宿主目录有 requirements.txt 时以文件为准，这里存上传时读到的副本。
+  deps        String?  @db.Text
   note        String?  @db.VarChar(500)
   enabled     Boolean  @default(true)
   createdBy   String?  @map("created_by") @db.VarChar(191)

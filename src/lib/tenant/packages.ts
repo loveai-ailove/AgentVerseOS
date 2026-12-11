@@ -21,6 +21,7 @@ import { prisma } from "@/lib/prisma";
 import { containerState, errMsg, resolveContainerName } from "./docker";
 import { detectSource, installPluginRaw, installSkill, removeSkillDirs, restartTenant } from "./clawhub";
 import { localSkillFingerprint } from "./local-skills";
+import { readSkillRequirementsFile, sanitizeDeps } from "./skill-deps";
 
 export type PackageKind = "plugin" | "skill";
 
@@ -39,6 +40,8 @@ export interface PackageRow {
   sourceType: string;
   displayName: string | null;
   version: string | null;
+  /** 技能依赖声明（requirements.txt 写法）；自研技能宿主目录有 requirements.txt 时以文件为准 */
+  deps: string | null;
   note: string | null;
   enabled: boolean;
   createdBy: string | null;
@@ -138,6 +141,7 @@ export async function createPackage(input: {
   sourceType?: unknown;
   displayName?: unknown;
   version?: unknown;
+  deps?: unknown;
   note?: unknown;
   createdBy?: string | null;
 }): Promise<PackageRow> {
@@ -153,6 +157,7 @@ export async function createPackage(input: {
       sourceType,
       displayName: String(input.displayName || "").trim().slice(0, 191) || null,
       version: String(input.version || "").trim().slice(0, 64) || null,
+      deps: kind === "skill" ? sanitizeDeps(input.deps) || null : null,
       note: String(input.note || "").trim().slice(0, 500) || null,
       createdBy: input.createdBy ?? null,
     },
@@ -162,13 +167,21 @@ export async function createPackage(input: {
 
 export async function updatePackage(
   id: number,
-  patch: { enabled?: unknown; displayName?: unknown; note?: unknown; version?: unknown },
+  patch: { enabled?: unknown; displayName?: unknown; note?: unknown; version?: unknown; deps?: unknown },
 ): Promise<PackageRow> {
   const data: Record<string, unknown> = {};
   if (patch.enabled !== undefined) data.enabled = Boolean(patch.enabled);
   if (patch.displayName !== undefined) data.displayName = String(patch.displayName || "").trim().slice(0, 191) || null;
   if (patch.version !== undefined) data.version = String(patch.version || "").trim().slice(0, 64) || null;
   if (patch.note !== undefined) data.note = String(patch.note || "").trim().slice(0, 500) || null;
+  if (patch.deps !== undefined) {
+    const row = await prisma.ocPackage.findUnique({ where: { id } });
+    if (row?.kind !== "skill") throw new Error("只有技能条目可以设置依赖声明");
+    if (row.sourceType === "path" && readSkillRequirementsFile(specToSkillName(row.spec)) != null) {
+      throw new Error("该自研技能的宿主目录里有 requirements.txt，以文件为准：请修改文件或重新上传技能包");
+    }
+    data.deps = sanitizeDeps(patch.deps) || null;
+  }
   if (!Object.keys(data).length) throw new Error("没有要更新的字段");
   const row = await prisma.ocPackage.update({ where: { id }, data });
   return {
@@ -330,7 +343,7 @@ export async function uninstallPackages(input: {
 
 /** 导出标准清单 JSON（交付/备份载体；不含安装状态，新服务器下发时重建） */
 export async function exportPackages(): Promise<{
-  items: Array<{ kind: PackageKind; spec: string; sourceType: string; displayName: string | null; version: string | null; note: string | null; enabled: boolean }>;
+  items: Array<{ kind: PackageKind; spec: string; sourceType: string; displayName: string | null; version: string | null; deps: string | null; note: string | null; enabled: boolean }>;
   exportedAt: string;
 }> {
   const rows = await prisma.ocPackage.findMany({ orderBy: [{ kind: "asc" }, { id: "asc" }] });
@@ -341,6 +354,7 @@ export async function exportPackages(): Promise<{
       sourceType: r.sourceType,
       displayName: r.displayName,
       version: r.version,
+      deps: r.deps,
       note: r.note,
       enabled: r.enabled,
     })),
@@ -377,6 +391,7 @@ export async function importPackages(
         sourceType: it.sourceType,
         displayName: it.displayName,
         version: it.version,
+        deps: it.deps,
         note: it.note,
         createdBy: createdBy ?? null,
       });
