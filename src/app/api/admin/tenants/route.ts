@@ -33,7 +33,7 @@ function maskSecret(s: string): string {
  *        统一走 action=purge；action=destroy 现在会返回错误提示，不再执行任何删除。
  *      { tenantId, action: "disable" } → 停容器 + status=DISABLED（保留 state）
  *      { tenantId, action: "enable" } → status=ACTIVE + 重建 nginx 入口
- *      { tenantId, action: "purge", confirm } → 彻底清理（删容器/网络/state/注册表），
+ *      { tenantId, action: "purge", confirm } → 彻底清理（删容器/网络/state/同名登录账号/注册表），
  *        confirm 必须等于 tenantId（二次确认）
  *      { tenantId, action: "rotate-secret" } → 轮换 x-oc-secret（nginx 重载，返回新值一次）
  *      { tenantId, action: "set-secret", secret } → 手动修改密钥（仅 nginx reload，不重建容器）
@@ -124,7 +124,7 @@ export async function POST(request: Request) {
       await logOperation({
         module: "租户管理",
         operType: OperType.DELETE,
-        description: `彻底清理租户 ${tenantId}：容器 ${r.container}、state ${r.stateRemoved ? "已删除" : "未删除"}`,
+        description: `彻底清理租户 ${tenantId}：容器 ${r.container}、state ${r.stateRemoved ? "已删除" : "未删除"}、登录账号 ${r.userRemoved ? "已删除" : "无同名账号"}`,
         request,
         costTime: Date.now() - t0,
       });

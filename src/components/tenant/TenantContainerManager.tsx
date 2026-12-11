@@ -134,7 +134,7 @@ export function TenantContainerManager() {
   const doPurge = async (t: { id: string }, verb = "销毁") => {
     if (
       !confirm(
-        `${verb} ${t.id}？\n将删除：容器、专属网络、state 目录（对话/记忆/配置全部不可恢复）、注册表记录。`,
+        `${verb} ${t.id}？\n将删除：容器、专属网络、state 目录（对话/记忆/配置全部不可恢复）、同名登录账号（该用户将无法再登录）、注册表记录。`,
       )
     )
       return;
@@ -147,10 +147,12 @@ export function TenantContainerManager() {
     setBusy(t.id + ":purge");
     setActionMsg(`正在${verb} ${t.id} …`);
     try {
-      const d = await adminFetch<{ status: string; stateRemoved?: boolean }>("/api/admin/tenants", {
+      const d = await adminFetch<{ status: string; stateRemoved?: boolean; userRemoved?: boolean }>("/api/admin/tenants", {
         body: { tenantId: t.id, action: "purge", confirm: t.id },
       });
-      setActionMsg(`${t.id} 已${verb}（state ${d.stateRemoved ? "已删除" : "未删除"}）`);
+      setActionMsg(
+        `${t.id} 已${verb}（state ${d.stateRemoved ? "已删除" : "未删除"}，登录账号${d.userRemoved ? "已删除" : "无同名账号"}）`,
+      );
       await load(true);
     } catch (e) {
       setActionMsg(`${t.id} ${verb}失败：${(e as Error).message}`);

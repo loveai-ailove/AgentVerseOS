@@ -273,10 +273,12 @@ export interface PurgeResult {
   container: string;
   stateDir: string;
   stateRemoved: boolean;
+  /** 同名登录账号是否已删除（false = 没有同名账号，或同名账号是管理员） */
+  userRemoved: boolean;
 }
 
 /**
- * 彻底清理（不可逆）：删容器 + 删专属网络 + 删 state 目录 + 删 sys_tenant 注册表 + 重生成 nginx。
+ * 彻底清理（不可逆）：删容器 + 删专属网络 + 删 state 目录 + 删同名登录账号 + 删 sys_tenant 注册表 + 重生成 nginx。
  * 只能由显式二次确认的入口调用（API 侧要求 confirm 与 tenantId 一致）。
  * 安全阀：state 目录必须位于 stateRootDir() 之下，且不允许等于根目录本身。
  */
@@ -316,10 +318,19 @@ export async function purgeTenant(tenantId: string): Promise<PurgeResult> {
   // 标准包安装记录没有指向租户表的外键，不会随租户删除：在这里一并清理，
   // 否则覆盖率统计会把已清理租户的记录算进去（已装 4/3）
   await prisma.ocPackageInstall.deleteMany({ where: { tenantId } });
+  await prisma.ocTenantPolicySync.deleteMany({ where: { tenantId } });
+
+  // 同名登录账号一并删除（租户 id = 用户名）：只删租户登记的话账号仍能登录，
+  // 登录时查不到登记会被当成新用户，自动重新开通租户。
+  // 先删账号再删登记：删账号失败时登记还在，可以重新执行彻底清理。
+  // 管理员账号不删。角色分配和登录会话随账号级联删除，该用户立即退出登录。
+  const user = await prisma.sysUser.deleteMany({ where: { username: tenantId, isAdmin: false } });
+  const userRemoved = user.count > 0;
+
   await prisma.tenant.delete({ where: { id: tenantId } });
   await syncNginx();
-  log(`租户 ${tenantId} 已彻底清理（容器/网络/state/注册表）`);
-  return { container: name, stateDir, stateRemoved };
+  log(`租户 ${tenantId} 已彻底清理（容器/网络/state/登录账号/注册表）`);
+  return { container: name, stateDir, stateRemoved, userRemoved };
 }
 
 export interface OrphanTenantRow {
